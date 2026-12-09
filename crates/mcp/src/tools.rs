@@ -36,6 +36,14 @@ pub struct SpiderGitMcpServer {
     tool_router: ToolRouter<Self>,
 }
 
+/// Every tool below offloads its (synchronous, Git-subprocess-invoking) work to
+/// `tokio::task::spawn_blocking` rather than running it directly in the `async fn` — otherwise a
+/// single slow `get_status`/`get_detail`/`scan_now` call stalls the stdio transport for every
+/// concurrent tool call sharing this process's tokio runtime.
+fn blocking_task_failed_message() -> String {
+    "Internal error: the request task ended unexpectedly.".to_string()
+}
+
 #[tool_router]
 impl SpiderGitMcpServer {
     pub fn new(service: Arc<ReadOnlyMcpService>) -> Self {
@@ -70,15 +78,19 @@ impl SpiderGitMcpServer {
         &self,
         Parameters(params): Parameters<GetStatusParams>,
     ) -> Result<CallToolResult, McpError> {
-        match self.service.get_status(&params.checkout_id) {
-            Ok(status) => {
+        let service = Arc::clone(&self.service);
+        let result =
+            tokio::task::spawn_blocking(move || service.get_status(&params.checkout_id)).await;
+        Ok(match result {
+            Ok(Ok(status)) => {
                 let json = serde_json::to_string(&status).unwrap_or_else(|_| "{}".to_string());
-                Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
+                CallToolResult::success(vec![ContentBlock::text(json)])
             }
-            Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(
-                err.safe_message,
-            )])),
-        }
+            Ok(Err(err)) => CallToolResult::error(vec![ContentBlock::text(err.safe_message)]),
+            Err(_) => {
+                CallToolResult::error(vec![ContentBlock::text(blocking_task_failed_message())])
+            }
+        })
     }
 
     #[tool(description = "Get bounded changes or commit history for an approved checkout ID.")]
@@ -87,18 +99,21 @@ impl SpiderGitMcpServer {
         Parameters(params): Parameters<GetDetailParams>,
     ) -> Result<CallToolResult, McpError> {
         let limit = params.limit.unwrap_or(10);
-        match self
-            .service
-            .get_detail(&params.checkout_id, &params.section, limit)
-        {
-            Ok(detail) => {
+        let service = Arc::clone(&self.service);
+        let result = tokio::task::spawn_blocking(move || {
+            service.get_detail(&params.checkout_id, &params.section, limit)
+        })
+        .await;
+        Ok(match result {
+            Ok(Ok(detail)) => {
                 let json = serde_json::to_string(&detail).unwrap_or_else(|_| "{}".to_string());
-                Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
+                CallToolResult::success(vec![ContentBlock::text(json)])
             }
-            Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(
-                err.safe_message,
-            )])),
-        }
+            Ok(Err(err)) => CallToolResult::error(vec![ContentBlock::text(err.safe_message)]),
+            Err(_) => {
+                CallToolResult::error(vec![ContentBlock::text(blocking_task_failed_message())])
+            }
+        })
     }
 
     #[tool(
@@ -108,15 +123,19 @@ impl SpiderGitMcpServer {
         &self,
         Parameters(params): Parameters<ScanNowParams>,
     ) -> Result<CallToolResult, McpError> {
-        match self.service.scan_now(&params.workspace_id) {
-            Ok(results) => {
+        let service = Arc::clone(&self.service);
+        let result =
+            tokio::task::spawn_blocking(move || service.scan_now(&params.workspace_id)).await;
+        Ok(match result {
+            Ok(Ok(results)) => {
                 let json = serde_json::to_string(&results).unwrap_or_else(|_| "[]".to_string());
-                Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
+                CallToolResult::success(vec![ContentBlock::text(json)])
             }
-            Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(
-                err.safe_message,
-            )])),
-        }
+            Ok(Err(err)) => CallToolResult::error(vec![ContentBlock::text(err.safe_message)]),
+            Err(_) => {
+                CallToolResult::error(vec![ContentBlock::text(blocking_task_failed_message())])
+            }
+        })
     }
 }
 

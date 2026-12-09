@@ -25,6 +25,7 @@ Use this file to choose one ready item. Open its linked plan and the referenced 
 | ☑ | [19 · Release and updates](19-release.md) | [16](16-batch.md) · [17](17-mcp.md) · [18](18-insights.md) | Install, upgrade and recover a Windows build with reproducible evidence. |
 | ☑ | [20 · Desktop UI/UX redesign](20-ui-ux-redesign.md) | [06](06-dashboard.md) · [19](19-release.md) | Polished Windows-native dark dashboard (Tailwind, lucide icons, native folder picker, full nav views). |
 | ☑ | [21 · Operation scheduler wiring](21-async-scheduler.md) | [06](06-dashboard.md) · [12](12-actions.md) | Every mutation and batch fetch/refresh is scheduler-bounded, lock-released during Git subprocess calls, and really cancellable. |
+| ☑ | [22 · Provider HTTP transport, credentials, MCP isolation](22-provider-http-credentials.md) | [08](08-providers.md) · [06](06-dashboard.md) · [17](17-mcp.md) | Provider connect uses the real HTTPS adapters (no `curl.exe`), tokens are readable back, and the MCP binary is verifiably provider-free. |
 
 ## Working builds
 

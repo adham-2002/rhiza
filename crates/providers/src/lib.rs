@@ -3,6 +3,7 @@ pub mod github;
 pub mod gitlab;
 pub mod http;
 pub mod sync;
+pub mod transport;
 
 use serde::{Deserialize, Serialize};
 use spidergit_domain::ProviderKind;

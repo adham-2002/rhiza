@@ -175,17 +175,17 @@ impl LocalInventoryService {
             ));
         }
 
-        // Verify token live against the provider API (token passed via stdin, never in argv)
-        let verified_login = verify_provider_token(kind, url_trimmed, token_trimmed)?;
+        // Verify token live against the provider API over the real HTTPS transport.
+        let verified = verify_provider_token(kind, url_trimmed, token_trimmed)?;
 
         let instance_key = url_trimmed
             .trim_start_matches("https://")
             .trim_end_matches('/')
             .to_ascii_lowercase();
         let display_label = if label.trim().is_empty() {
-            format!("@{verified_login}")
+            format!("@{}", verified.display_name)
         } else {
-            format!("{} (@{verified_login})", label.trim())
+            format!("{} (@{})", label.trim(), verified.display_name)
         };
 
         let id = format!(
@@ -209,7 +209,7 @@ impl LocalInventoryService {
                     id,
                     kind.as_str(),
                     instance_key,
-                    verified_login.to_ascii_lowercase(),
+                    verified.principal_id,
                     display_label,
                     format!("dpapi:{id}")
                 ],
@@ -1259,132 +1259,91 @@ fn build_snapshot(catalog: &Catalog, active_ws_id: &str) -> Result<DashboardSnap
     })
 }
 
+/// A provider account's stable identity (for the `account.principal_id` uniqueness constraint)
+/// and a human-readable name (for the connection's display label).
+struct VerifiedPrincipal {
+    principal_id: String,
+    display_name: String,
+}
+
+/// Verifies a token live against the provider's `/user` endpoint through the real
+/// `spidergit-providers` adapters and HTTPS transport — never shells out to `curl.exe`, so the
+/// token never crosses a shell command line or an external process's argv/environment.
 fn verify_provider_token(
     kind: ProviderKind,
     base_url: &str,
     token: &str,
-) -> Result<String, IpcError> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
+) -> Result<VerifiedPrincipal, IpcError> {
+    use spidergit_providers::ProviderAdapter;
+    use spidergit_providers::auth::{CredentialStore, InMemoryCredentialStore};
+    use spidergit_providers::github::GitHubAdapter;
+    use spidergit_providers::gitlab::GitLabAdapter;
+    use spidergit_providers::http::{HttpTransport, validate_https_instance};
+    use spidergit_providers::transport::ReqwestTransport;
+    use std::sync::Arc;
 
-    let (endpoint, auth_header, login_field) = match kind {
-        ProviderKind::Github => {
-            let api_base = if base_url.eq_ignore_ascii_case("https://github.com") {
-                "https://api.github.com".to_string()
-            } else {
-                base_url.to_string()
-            };
-            (
-                format!("{api_base}/user"),
-                format!("Authorization: Bearer {token}"),
-                "login",
-            )
-        }
-        ProviderKind::Gitlab => {
-            let endpoint = if base_url.ends_with("/api/v4") {
-                format!("{base_url}/user")
-            } else {
-                format!("{base_url}/api/v4/user")
-            };
-            (endpoint, format!("PRIVATE-TOKEN: {token}"), "username")
-        }
-        ProviderKind::Other => {
-            return Err(IpcError::new(
-                IpcErrorCode::InvalidInput,
-                "Unsupported provider type.",
-                false,
-            ));
-        }
-    };
-
-    let mut cmd = Command::new("curl.exe");
-    cmd.args(["-sS", "-m", "12", "-w", "\n%{http_code}", "--config", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-
-    let mut child = cmd.spawn().map_err(|_| {
-        IpcError::new(
-            IpcErrorCode::Unavailable,
-            "Could not launch curl.exe to verify provider credentials.",
-            true,
-        )
-    })?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let escaped_header = auth_header.replace('\\', "\\\\").replace('"', "\\\"");
-        let escaped_url = endpoint.replace('\\', "\\\\").replace('"', "\\\"");
-        let cfg = format!(
-            "url = \"{escaped_url}\"\nheader = \"{escaped_header}\"\nheader = \"User-Agent: SpiderGit/0.1\"\nheader = \"Accept: application/vnd.github+json\"\n"
-        );
-        let _ = stdin.write_all(cfg.as_bytes());
-    }
-
-    let output = child.wait_with_output().map_err(|_| {
-        IpcError::new(
-            IpcErrorCode::Unavailable,
-            "Failed while waiting for provider authentication response.",
-            true,
-        )
-    })?;
-
-    if !output.status.success() {
+    if matches!(kind, ProviderKind::Other) {
         return Err(IpcError::new(
-            IpcErrorCode::Unavailable,
-            "Could not reach provider host. Check your internet connection and HTTPS URL.",
-            true,
-        ));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let (body, code_str) = match stdout.rsplit_once('\n') {
-        Some((b, c)) => (b.trim(), c.trim()),
-        None => ("", stdout.trim()),
-    };
-    let status: u16 = code_str.parse().unwrap_or(0);
-
-    if status == 401 || status == 403 {
-        return Err(IpcError::new(
-            IpcErrorCode::Authentication,
-            "Authentication failed: invalid, expired, or insufficient-scope token.",
+            IpcErrorCode::InvalidInput,
+            "Unsupported provider type.",
             false,
         ));
     }
-    if !(200..300).contains(&status) {
-        return Err(IpcError::new(
-            IpcErrorCode::Unavailable,
-            format!("Provider returned HTTP {status} during authentication."),
-            true,
-        ));
+
+    let instance = validate_https_instance(base_url).map_err(|e| provider_error_to_ipc(&e))?;
+    let transport: Arc<dyn HttpTransport> =
+        Arc::new(ReqwestTransport::new().map_err(|e| provider_error_to_ipc(&e))?);
+    let creds: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::default());
+    const PROBE_ACCOUNT: &str = "probe";
+    creds
+        .store_secret(PROBE_ACCOUNT, token)
+        .map_err(|e| provider_error_to_ipc(&e))?;
+
+    let principal = match kind {
+        ProviderKind::Github => GitHubAdapter::new(instance, transport, creds).probe(PROBE_ACCOUNT),
+        ProviderKind::Gitlab => GitLabAdapter::new(instance, transport, creds).probe(PROBE_ACCOUNT),
+        ProviderKind::Other => unreachable!("rejected above"),
     }
+    .map_err(|e| provider_error_to_ipc(&e))?;
 
-    let parsed: serde_json::Value = serde_json::from_str(body).map_err(|_| {
-        IpcError::new(
-            IpcErrorCode::Corrupt,
-            "Provider returned an unexpected response while verifying account.",
+    Ok(VerifiedPrincipal {
+        principal_id: principal.principal_id,
+        display_name: principal.display_name,
+    })
+}
+
+fn provider_error_to_ipc(err: &spidergit_providers::ProviderError) -> IpcError {
+    use spidergit_providers::ProviderError;
+    match err {
+        ProviderError::AuthRequired => IpcError::new(
+            IpcErrorCode::Authentication,
+            "Authentication failed: invalid, expired, or insufficient-scope token.",
+            false,
+        ),
+        ProviderError::Forbidden(msg) => IpcError::new(IpcErrorCode::Denied, msg.clone(), false),
+        ProviderError::NotFound => {
+            IpcError::new(IpcErrorCode::Missing, "Provider endpoint not found.", false)
+        }
+        ProviderError::Throttled { .. } => IpcError::new(
+            IpcErrorCode::RateLimit,
+            "Provider rate-limited this request. Try again shortly.",
             true,
-        )
-    })?;
-
-    let login = parsed
-        .get(login_field)
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            IpcError::new(
-                IpcErrorCode::Authentication,
-                "Could not verify account username from provider response.",
-                false,
-            )
-        })?;
-
-    Ok(login.to_string())
+        ),
+        ProviderError::Transient(msg) => {
+            IpcError::new(IpcErrorCode::Unavailable, msg.clone(), true)
+        }
+        ProviderError::InvalidHost(msg) => {
+            IpcError::new(IpcErrorCode::InvalidInput, msg.clone(), false)
+        }
+        ProviderError::DuplicateCursor => IpcError::new(
+            IpcErrorCode::Corrupt,
+            "Provider returned a duplicate pagination cursor.",
+            true,
+        ),
+        ProviderError::UnsupportedCapability(msg) => {
+            IpcError::new(IpcErrorCode::InvalidInput, msg.clone(), false)
+        }
+    }
 }
 
 fn credentials_dir() -> PathBuf {
@@ -1469,6 +1428,87 @@ fn delete_protected_token(account_id: &str) -> Result<(), std::io::Error> {
     Ok(())
 }
 
+/// Decrypts a token previously written by `store_protected_token`, symmetric with it (DPAPI
+/// current-user scope via `ConvertTo-SecureString`/`SecureStringToBSTR`). Nothing called this
+/// before — a connected account's token could be encrypted and stored but never read back,
+/// which meant no sync against the provider could ever actually authenticate. Not yet called by
+/// the app (wiring an actual sync feature to it is a separate, UI-facing plan), so it is
+/// explicitly allowed to be currently unused rather than deleted or left silently broken.
+#[allow(dead_code)]
+fn load_protected_token(account_id: &str) -> Result<String, IpcError> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let target = credentials_dir().join(format!("{account_id}.cred"));
+    let protected = std::fs::read_to_string(&target).map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::Missing,
+            "No stored credential found for this account.",
+            false,
+        )
+    })?;
+
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$p = [Console]::In.ReadToEnd().Trim(); if (-not $p) { exit 1 }; $s = ConvertTo-SecureString $p; $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let mut child = cmd.spawn().map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::Internal,
+            "Could not launch Windows DPAPI decryption helper.",
+            true,
+        )
+    })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(protected.as_bytes());
+    }
+    let output = child.wait_with_output().map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::Internal,
+            "Failed while decrypting provider token.",
+            true,
+        )
+    })?;
+    if !output.status.success() {
+        return Err(IpcError::new(
+            IpcErrorCode::Internal,
+            "Failed to decrypt provider token with Windows DPAPI (it may belong to a different Windows user profile).",
+            true,
+        ));
+    }
+
+    let token = String::from_utf8(output.stdout)
+        .map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Corrupt,
+                "Decrypted token was not valid UTF-8.",
+                false,
+            )
+        })?
+        .trim()
+        .to_string();
+    if token.is_empty() {
+        return Err(IpcError::new(
+            IpcErrorCode::Corrupt,
+            "Decrypted token was empty.",
+            false,
+        ));
+    }
+    Ok(token)
+}
+
 #[derive(Default)]
 struct ProjectMeta {
     version: Option<String>,
@@ -1530,32 +1570,39 @@ fn extract_origin_web_url(dir: &Path) -> Option<String> {
     None
 }
 
+/// Normalizes a `.git/config` remote URL (either the `git@host:path` SCP shorthand or a full
+/// `https://` URL, optionally with embedded credentials) into a bare `https://host/path` web
+/// link, using `url::Url` for structured parsing instead of manual string surgery — the SCP
+/// shorthand isn't a valid URI on its own, so it's rewritten to `ssh://host/path` first and
+/// parsed from there.
 fn normalize_remote_to_https(raw: &str) -> Option<String> {
-    if raw.is_empty() || raw.contains(' ') {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
         return None;
     }
-    if let Some(after_at) = raw.strip_prefix("git@")
-        && let Some((host, path)) = after_at.split_once(':')
-    {
-        let clean_path = path.trim_end_matches(".git").trim_start_matches('/');
-        if !host.is_empty() && !clean_path.is_empty() {
-            return Some(format!("https://{host}/{clean_path}"));
+
+    let parsed = if let Some(after_at) = trimmed.strip_prefix("git@") {
+        let (host, path) = after_at.split_once(':')?;
+        if host.is_empty() || path.is_empty() {
+            return None;
         }
+        url::Url::parse(&format!("ssh://{host}/{}", path.trim_start_matches('/'))).ok()?
+    } else {
+        url::Url::parse(trimmed).ok()?
+    };
+
+    if parsed.scheme() != "https" && parsed.scheme() != "ssh" {
+        return None;
     }
-    if let Some(rest) = raw.strip_prefix("https://") {
-        let host_and_path = match rest.find('@') {
-            Some(at_idx) => match rest.find('/') {
-                Some(slash_idx) if at_idx < slash_idx => &rest[at_idx + 1..],
-                _ => rest,
-            },
-            None => rest,
-        };
-        let clean = host_and_path.trim_end_matches(".git").trim_end_matches('/');
-        if !clean.is_empty() {
-            return Some(format!("https://{clean}"));
-        }
+    let host = parsed.host_str()?;
+    let port_suffix = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+    // Trailing slash must be stripped before the `.git` suffix check, not after: a config value
+    // ending in `.git/` otherwise never matches the suffix and keeps the `.git` in the output.
+    let path = parsed.path().trim_end_matches('/').trim_end_matches(".git");
+    if path.is_empty() {
+        return None;
     }
-    None
+    Some(format!("https://{host}{port_suffix}{path}"))
 }
 
 fn clean_desc(raw: &str) -> Option<String> {
@@ -1887,5 +1934,52 @@ mod tests {
         assert_eq!(snapshot.rows.len(), 3, "all 3 items must still appear");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `load_protected_token` is the half of the DPAPI credential path that was previously
+    /// missing entirely (a token could be encrypted and stored but never read back). This proves
+    /// the full round trip: store, load back the exact plaintext, delete, then confirm load fails
+    /// cleanly rather than returning stale or corrupted data.
+    #[test]
+    fn protected_token_store_load_delete_round_trip() {
+        let account_id = format!(
+            "test-roundtrip-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let token = "ghp_example_test_token_1234567890";
+
+        store_protected_token(&account_id, token).expect("store token");
+        let loaded = load_protected_token(&account_id).expect("load token");
+        assert_eq!(loaded, token);
+
+        delete_protected_token(&account_id).expect("delete token");
+        let err = load_protected_token(&account_id).unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::Missing);
+    }
+
+    #[test]
+    fn normalize_remote_to_https_handles_scp_shorthand_https_and_ports_and_rejects_insecure() {
+        assert_eq!(
+            normalize_remote_to_https("git@github.com:owner/repo.git"),
+            Some("https://github.com/owner/repo".to_string())
+        );
+        assert_eq!(
+            normalize_remote_to_https("https://user:token@gitlab.example.com/group/repo.git"),
+            Some("https://gitlab.example.com/group/repo".to_string())
+        );
+        assert_eq!(
+            normalize_remote_to_https("https://git.internal:8443/team/project.git/"),
+            Some("https://git.internal:8443/team/project".to_string())
+        );
+        assert_eq!(
+            normalize_remote_to_https("http://insecure.example.com/x.git"),
+            None
+        );
+        assert_eq!(normalize_remote_to_https(""), None);
+        assert_eq!(normalize_remote_to_https("not a url at all"), None);
+        assert_eq!(normalize_remote_to_https("git@host:"), None);
     }
 }

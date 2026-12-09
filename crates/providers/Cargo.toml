@@ -5,6 +5,10 @@ edition.workspace = true
 authors.workspace = true
 
 [dependencies]
+reqwest = { version = "0.12", default-features = false, features = [
+  "blocking",
+  "rustls-tls",
+] }
 serde.workspace = true
 serde_json.workspace = true
 spidergit-domain.workspace = true

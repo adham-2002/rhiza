@@ -1,3 +1,4 @@
+#[cfg(feature = "writes")]
 pub mod dashboard;
 pub mod discovery;
 pub mod health;
@@ -7,6 +8,7 @@ pub mod scheduler;
 #[cfg(feature = "writes")]
 pub mod writes;
 
+#[cfg(feature = "writes")]
 pub use dashboard::LocalInventoryService;
 pub use discovery::{
     DiscoveryServiceError, detach_root, register_root_checked, scan_and_persist_root,

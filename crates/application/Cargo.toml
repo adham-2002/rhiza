@@ -6,8 +6,12 @@ authors.workspace = true
 
 [features]
 default = []
-writes = []
-providers = []
+# `dashboard` (the only consumer of `providers` and `url`) is gated by `writes`, so `writes`
+# always pulls both in too rather than leaving them independently toggleable for a combination
+# nothing actually builds. This keeps the MCP binary's dependency graph (built with
+# `default-features = false`) free of the provider/HTTP stack entirely, not just unused by it.
+writes = ["providers", "dep:url"]
+providers = ["dep:spidergit-providers"]
 
 [dependencies]
 rusqlite.workspace = true
@@ -15,7 +19,9 @@ serde.workspace = true
 serde_json.workspace = true
 spidergit-domain.workspace = true
 spidergit-git.workspace = true
+spidergit-providers = { path = "../providers", optional = true }
 spidergit-storage.workspace = true
+url = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
