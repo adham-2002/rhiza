@@ -65,7 +65,8 @@ pub fn run() {
             commands::dashboard::push_current_branch,
             commands::dashboard::get_checkout_detail,
             commands::dashboard::get_weekly_activity_report,
-            commands::dashboard::open_in_launcher
+            commands::dashboard::open_in_launcher,
+            commands::dashboard::search_code
         ])
         .run(tauri::generate_context!())
         .expect("error while running SpiderGit desktop application");

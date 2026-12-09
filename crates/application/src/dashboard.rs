@@ -1063,7 +1063,7 @@ fn ensure_default_workspace(catalog: &Catalog) -> Result<String, IpcError> {
         .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to create workspace.", false))
 }
 
-fn list_trusted_checkout_ids(
+pub(crate) fn list_trusted_checkout_ids(
     catalog: &Catalog,
     root_filter: Option<&str>,
     workspace_filter: Option<&str>,

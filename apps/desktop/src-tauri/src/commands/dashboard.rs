@@ -2,7 +2,7 @@ use spidergit_application::writes::ReviewStore;
 use spidergit_application::{LocalInventoryService, OperationScheduler};
 use spidergit_domain::{
     BatchExecutionReport, BulkOperationKind, BulkPreviewRow, CheckoutDetail, CommitPreview,
-    DashboardSnapshot, IpcError, ManifestKind, WeeklyActivityReport,
+    DashboardSnapshot, IpcError, ManifestKind, SearchResults, WeeklyActivityReport,
 };
 use std::sync::Arc;
 use tauri::State;
@@ -275,4 +275,15 @@ pub fn execute_batch_operation(
     let job_id = format!("batch:{op:?}:{}", item_ids.len());
     let cancel = scheduler.register_job_token(&job_id);
     inventory.execute_batch_operation(op, &item_ids, &scheduler, &cancel)
+}
+
+#[tauri::command]
+pub fn search_code(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
+    query: String,
+    regex_mode: bool,
+) -> Result<SearchResults, IpcError> {
+    let cancel = scheduler.register_job_token("search");
+    inventory.search_code(&query, regex_mode, &scheduler, &cancel)
 }

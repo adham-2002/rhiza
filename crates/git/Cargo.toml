@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 
 [dependencies]
+serde_json.workspace = true
 spidergit-domain.workspace = true
 thiserror.workspace = true
 

@@ -12,6 +12,8 @@ pub mod readonly;
 pub mod report;
 pub mod scheduler;
 #[cfg(feature = "writes")]
+pub mod search;
+#[cfg(feature = "writes")]
 pub mod writes;
 
 #[cfg(feature = "writes")]

@@ -9,6 +9,7 @@ pub mod identity;
 pub mod matching;
 pub mod remote_key;
 pub mod report;
+pub mod search;
 pub mod status;
 
 pub use batch::{
@@ -32,6 +33,7 @@ pub use identity::{
     AnnotationTargetKind, LocalItemKind, ProviderKind, RemoteDirection, TrustState,
 };
 pub use report::{RepoActivitySummary, WeeklyActivityReport};
+pub use search::{SearchMatch, SearchResults};
 pub use status::{CheckoutDetail, CheckoutStatus, CommitSummary, RemoteEntry, StatusFileEntry};
 
 #[cfg(all(test, feature = "ts-bindings"))]
@@ -110,5 +112,7 @@ mod ts_binding_tests {
         assert_binding_matches::<BulkPreviewRow>("BulkPreviewRow.ts");
         assert_binding_matches::<BatchItemResult>("BatchItemResult.ts");
         assert_binding_matches::<BatchExecutionReport>("BatchExecutionReport.ts");
+        assert_binding_matches::<SearchMatch>("SearchMatch.ts");
+        assert_binding_matches::<SearchResults>("SearchResults.ts");
     }
 }

@@ -10,6 +10,7 @@ import type { HealthResponse } from "./bindings/HealthResponse";
 import type { IpcError } from "./bindings/IpcError";
 import type { IpcErrorCode } from "./bindings/IpcErrorCode";
 import type { ManifestKind } from "./bindings/ManifestKind";
+import type { SearchResults } from "./bindings/SearchResults";
 import type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
 
 export type { BatchExecutionReport } from "./bindings/BatchExecutionReport";
@@ -33,6 +34,8 @@ export type { ProviderKind } from "./bindings/ProviderKind";
 export type { RemoteEntry } from "./bindings/RemoteEntry";
 export type { RepoActivitySummary } from "./bindings/RepoActivitySummary";
 export type { RootSummary } from "./bindings/RootSummary";
+export type { SearchMatch } from "./bindings/SearchMatch";
+export type { SearchResults } from "./bindings/SearchResults";
 export type { StatusFileEntry } from "./bindings/StatusFileEntry";
 export type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
 export type { WorkspaceSummary } from "./bindings/WorkspaceSummary";
@@ -349,6 +352,13 @@ export function getCheckoutDetail(itemId: string): Promise<CheckoutDetail> {
  * log — not a client-side approximation. */
 export function getWeeklyActivityReport(): Promise<WeeklyActivityReport> {
   return invokeTyped<WeeklyActivityReport>("get_weekly_activity_report");
+}
+
+/** Searches every trusted checkout in the current workspace for `query` via a trusted `rg`
+ * resolved from PATH. Nothing is persisted; results exist only for this call. Fails with an
+ * `unavailable` IpcError if ripgrep isn't installed — every other feature stays unaffected. */
+export function searchCode(query: string, regexMode: boolean): Promise<SearchResults> {
+  return invokeTyped<SearchResults>("search_code", { query, regexMode });
 }
 
 export type LocalLauncher = "vscode" | "terminal" | "explorer" | "remote";
