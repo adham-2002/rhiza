@@ -1,4 +1,4 @@
-use spidergit_application::LocalInventoryService;
+use spidergit_application::{LocalInventoryService, OperationScheduler};
 use spidergit_domain::{CheckoutDetail, DashboardSnapshot, IpcError};
 use std::sync::Arc;
 use tauri::State;
@@ -76,65 +76,82 @@ pub fn detach_root(
 #[tauri::command]
 pub fn trust_item_and_scan(
     inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
     item_id: String,
 ) -> Result<DashboardSnapshot, IpcError> {
-    inventory.trust_item_and_scan(&item_id)
+    let cancel = scheduler.register_job_token(&item_id);
+    inventory.trust_item_and_scan(&item_id, &scheduler, &cancel)
 }
 
 #[tauri::command]
 pub fn trust_root_and_scan(
     inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
     root_id: String,
 ) -> Result<DashboardSnapshot, IpcError> {
-    inventory.trust_root_and_scan(&root_id)
+    let job_id = format!("root:{root_id}");
+    let cancel = scheduler.register_job_token(&job_id);
+    inventory.trust_root_and_scan(&root_id, &scheduler, &cancel)
 }
 
 #[tauri::command]
 pub fn refresh_all_checkouts(
     inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
 ) -> Result<DashboardSnapshot, IpcError> {
-    inventory.refresh_all()
+    let cancel = scheduler.register_job_token("refresh_all");
+    inventory.refresh_all(&scheduler, &cancel)
 }
 
 #[tauri::command]
 pub fn fetch_item(
     inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
     item_id: String,
 ) -> Result<DashboardSnapshot, IpcError> {
-    inventory.fetch_item(&item_id)
+    let cancel = scheduler.register_job_token(&item_id);
+    inventory.fetch_item(&item_id, &scheduler, &cancel)
 }
 
 #[tauri::command]
 pub fn fetch_all_checkouts(
     inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
 ) -> Result<DashboardSnapshot, IpcError> {
-    inventory.fetch_all()
+    let cancel = scheduler.register_job_token("fetch_all");
+    inventory.fetch_all(&scheduler, &cancel)
 }
 
 #[tauri::command]
 pub fn stage_and_commit(
     inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
     item_id: String,
     paths: Vec<String>,
     message: String,
 ) -> Result<DashboardSnapshot, IpcError> {
-    inventory.stage_and_commit(&item_id, &paths, &message)
+    let cancel = scheduler.register_job_token(&item_id);
+    inventory.stage_and_commit(&item_id, &paths, &message, &scheduler, &cancel)
 }
 
 #[tauri::command]
 pub fn pull_fast_forward(
     inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
     item_id: String,
 ) -> Result<DashboardSnapshot, IpcError> {
-    inventory.pull_fast_forward(&item_id)
+    let cancel = scheduler.register_job_token(&item_id);
+    inventory.pull_fast_forward(&item_id, &scheduler, &cancel)
 }
 
 #[tauri::command]
 pub fn push_current_branch(
     inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
     item_id: String,
 ) -> Result<DashboardSnapshot, IpcError> {
-    inventory.push_current_branch(&item_id)
+    let cancel = scheduler.register_job_token(&item_id);
+    inventory.push_current_branch(&item_id, &scheduler, &cancel)
 }
 
 #[tauri::command]

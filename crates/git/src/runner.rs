@@ -313,12 +313,14 @@ mod tests {
             root_canonical: root.clone(),
             checkout_path: untrusted_dir,
             trust: TrustState::Untrusted,
+            common_git_dir_key: None,
         });
         registry.register(RegisteredTarget {
             id: "h1".to_string(),
             root_canonical: root.clone(),
             checkout_path: hostile_dir,
             trust: TrustState::Trusted,
+            common_git_dir_key: None,
         });
 
         let cfg = RunConfig::default();
@@ -395,6 +397,7 @@ mod tests {
             root_canonical: root.clone(),
             checkout_path: link_path.clone(),
             trust: TrustState::Trusted,
+            common_git_dir_key: None,
         });
 
         let err = registry.verify_for_execution("j1").unwrap_err();

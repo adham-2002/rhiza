@@ -25,6 +25,10 @@ pub struct RegisteredTarget {
     pub root_canonical: PathBuf,
     pub checkout_path: PathBuf,
     pub trust: TrustState,
+    /// Stable key identifying the shared `.git` common directory this target resolves to, used
+    /// as the scheduler's exclusive-mutation lock key so two operations on the same underlying
+    /// repository (e.g. via different worktrees) never run concurrently. `None` when unknown.
+    pub common_git_dir_key: Option<String>,
 }
 
 #[derive(Debug, Default)]

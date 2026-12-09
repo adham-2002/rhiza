@@ -202,6 +202,7 @@ impl ReadOnlyMcpService {
             root_canonical: PathBuf::from(root_path),
             checkout_path: PathBuf::from(checkout_path),
             trust,
+            common_git_dir_key: None,
         });
         Ok(reg)
     }

@@ -190,6 +190,13 @@ export function refreshAllCheckouts(): Promise<DashboardSnapshot> {
   return invokeTyped<DashboardSnapshot>("refresh_all_checkouts");
 }
 
+/** Cancels an in-flight batch job by its well-known id ("refresh_all" or "fetch_all"), or a
+ * single-item mutation by its checkout id. Returns false if the job already finished or the id
+ * is unknown. */
+export function cancelJob(jobId: string): Promise<boolean> {
+  return invokeTyped<boolean>("cancel_job", { jobId });
+}
+
 export function createWorkspace(label: string, identityRef?: string): Promise<DashboardSnapshot> {
   return invokeTyped<DashboardSnapshot>("create_workspace", {
     label,

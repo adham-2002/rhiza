@@ -327,4 +327,67 @@ mod tests {
         assert!(!guard.accept("repo-1", 4));
         assert!(guard.accept("repo-1", 6));
     }
+
+    /// Exercises the exact mechanism every catalog mutation now relies on for cancellation:
+    /// `register_job_token` hands out a token before dispatch, and `cancel_job` on that same id
+    /// must stop work that is still queued (not yet started) rather than letting it run to
+    /// completion once a slot frees up.
+    #[test]
+    fn register_job_token_and_cancel_job_stop_queued_work_before_it_runs() {
+        let scheduler = new_shared_scheduler();
+        let executed = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(std::sync::Barrier::new(DEFAULT_SCAN_SLOTS + 1));
+        let release = Arc::new(std::sync::Barrier::new(DEFAULT_SCAN_SLOTS + 1));
+
+        let mut blockers = Vec::new();
+        for i in 0..DEFAULT_SCAN_SLOTS {
+            let sched = Arc::clone(&scheduler);
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            blockers.push(thread::spawn(move || {
+                sched.run_read(
+                    &format!("blocker-{i}"),
+                    "status",
+                    &CancelToken::new(),
+                    |_| {
+                        started.wait();
+                        release.wait();
+                        Ok(())
+                    },
+                )
+            }));
+        }
+        // Released only once all DEFAULT_SCAN_SLOTS blockers are holding a slot, so the next
+        // read below is guaranteed to find the pool full and queue rather than race for a slot.
+        started.wait();
+
+        let job_cancel = scheduler.register_job_token("batch-job");
+        let executed_flag = Arc::clone(&executed);
+        let sched = Arc::clone(&scheduler);
+        let queued = thread::spawn(move || {
+            sched.run_read("queued-item", "status", &job_cancel, |_| {
+                executed_flag.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        });
+
+        // Give the queued call time to actually enter the condvar wait before cancelling it.
+        thread::sleep(Duration::from_millis(50));
+        assert!(scheduler.cancel_job("batch-job"));
+
+        release.wait();
+        for b in blockers {
+            b.join().expect("blocker joined").expect("blocker read ok");
+        }
+        let result = queued.join().expect("queued joined");
+        assert!(matches!(result, Err(RunError::Cancelled)));
+        assert_eq!(
+            executed.load(Ordering::SeqCst),
+            0,
+            "cancelled queued work must never run"
+        );
+
+        // Cancelling an unknown or already-finished job id is a safe no-op reported as `false`.
+        assert!(!scheduler.cancel_job("unknown-job"));
+    }
 }

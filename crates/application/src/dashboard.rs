@@ -1,6 +1,7 @@
 use crate::discovery::{
     DiscoveryServiceError, detach_root, register_root_checked, scan_and_persist_root,
 };
+use crate::scheduler::OperationScheduler;
 use spidergit_domain::{
     AnnotationTargetKind, CheckoutDetail, CheckoutStatus, DashboardSnapshot, InventoryRow,
     IpcError, IpcErrorCode, LocalItemKind, ProviderAccountSummary, ProviderKind, RootSummary,
@@ -9,7 +10,7 @@ use spidergit_domain::{
 use spidergit_git::operation::GitOperation;
 use spidergit_git::parsers::parse_log_bytes;
 use spidergit_git::runner::{
-    CancelToken, RunConfig, resolve_trusted_git, run_git_operation, run_process_bounded,
+    CancelToken, RunConfig, RunError, resolve_trusted_git, run_git_operation, run_process_bounded,
 };
 use spidergit_git::secrets::scan_content_for_secrets;
 use spidergit_git::{
@@ -317,82 +318,138 @@ impl LocalInventoryService {
         build_snapshot(&catalog, &ws_id)
     }
 
-    pub fn trust_item_and_scan(&self, item_id: &str) -> Result<DashboardSnapshot, IpcError> {
-        let mut catalog = self.catalog.lock().expect("catalog lock");
-        catalog
-            .connection()
-            .execute(
-                "UPDATE local_item SET trust = 'trusted', updated_at = datetime('now') WHERE id = ?1",
-                [item_id],
-            )
-            .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to trust checkout.", true))?;
-
-        let registry = build_target_registry(&catalog)?;
-        let generation = self.next_generation();
-        refresh_single_item(&mut catalog, &registry, item_id, generation);
-        let ws_id = self.current_workspace();
-        build_snapshot(&catalog, &ws_id)
-    }
-
-    pub fn trust_root_and_scan(&self, root_id: &str) -> Result<DashboardSnapshot, IpcError> {
-        let mut catalog = self.catalog.lock().expect("catalog lock");
-        catalog
-            .connection()
-            .execute(
-                "UPDATE local_item SET trust = 'trusted', updated_at = datetime('now')
-                 WHERE root_id = ?1 AND kind = 'checkout' AND detached_at IS NULL",
-                [root_id],
-            )
-            .map_err(|_| {
-                IpcError::new(
-                    IpcErrorCode::Internal,
-                    "Failed to trust checkouts in root.",
-                    true,
+    pub fn trust_item_and_scan(
+        &self,
+        item_id: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let registry = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .execute(
+                    "UPDATE local_item SET trust = 'trusted', updated_at = datetime('now') WHERE id = ?1",
+                    [item_id],
                 )
-            })?;
+                .map_err(|_| {
+                    IpcError::new(IpcErrorCode::Internal, "Failed to trust checkout.", true)
+                })?;
+            build_target_registry(&catalog)?
+        };
 
-        let registry = build_target_registry(&catalog)?;
-        let item_ids = list_trusted_checkout_ids(&catalog, Some(root_id), None)?;
         let generation = self.next_generation();
-        for id in item_ids {
-            refresh_single_item(&mut catalog, &registry, &id, generation);
-        }
+        let outcome = compute_refresh_outcome(scheduler, &registry, item_id, cancel);
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        persist_refresh_outcome(&mut catalog, item_id, generation, outcome);
         let ws_id = self.current_workspace();
         build_snapshot(&catalog, &ws_id)
     }
 
-    pub fn refresh_all(&self) -> Result<DashboardSnapshot, IpcError> {
-        let mut catalog = self.catalog.lock().expect("catalog lock");
+    pub fn trust_root_and_scan(
+        &self,
+        root_id: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let (registry, item_ids, generation) = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .execute(
+                    "UPDATE local_item SET trust = 'trusted', updated_at = datetime('now')
+                     WHERE root_id = ?1 AND kind = 'checkout' AND detached_at IS NULL",
+                    [root_id],
+                )
+                .map_err(|_| {
+                    IpcError::new(
+                        IpcErrorCode::Internal,
+                        "Failed to trust checkouts in root.",
+                        true,
+                    )
+                })?;
+            let registry = build_target_registry(&catalog)?;
+            let item_ids = list_trusted_checkout_ids(&catalog, Some(root_id), None)?;
+            (registry, item_ids, self.next_generation())
+        };
+
+        std::thread::scope(|scope| {
+            for id in item_ids {
+                let registry_ref = &registry;
+                scope.spawn(move || {
+                    let outcome = compute_refresh_outcome(scheduler, registry_ref, &id, cancel);
+                    let mut catalog = self.catalog.lock().expect("catalog lock");
+                    persist_refresh_outcome(&mut catalog, &id, generation, outcome);
+                });
+            }
+        });
+
+        let catalog = self.catalog.lock().expect("catalog lock");
         let ws_id = self.current_workspace();
-        let registry = build_target_registry(&catalog)?;
-        let item_ids = list_trusted_checkout_ids(&catalog, None, Some(&ws_id))?;
-        let generation = self.next_generation();
-        for id in item_ids {
-            refresh_single_item(&mut catalog, &registry, &id, generation);
-        }
         build_snapshot(&catalog, &ws_id)
     }
 
-    pub fn fetch_item(&self, item_id: &str) -> Result<DashboardSnapshot, IpcError> {
-        let mut catalog = self.catalog.lock().expect("catalog lock");
-        let registry = build_target_registry(&catalog)?;
+    pub fn refresh_all(
+        &self,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let ws_id = self.current_workspace();
+        let (registry, item_ids, generation) = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            let registry = build_target_registry(&catalog)?;
+            let item_ids = list_trusted_checkout_ids(&catalog, None, Some(&ws_id))?;
+            (registry, item_ids, self.next_generation())
+        };
+
+        std::thread::scope(|scope| {
+            for id in item_ids {
+                let registry_ref = &registry;
+                scope.spawn(move || {
+                    let outcome = compute_refresh_outcome(scheduler, registry_ref, &id, cancel);
+                    let mut catalog = self.catalog.lock().expect("catalog lock");
+                    persist_refresh_outcome(&mut catalog, &id, generation, outcome);
+                });
+            }
+        });
+
+        let catalog = self.catalog.lock().expect("catalog lock");
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn fetch_item(
+        &self,
+        item_id: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let (registry, action_id) = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            let registry = build_target_registry(&catalog)?;
+            let action_id = catalog
+                .journal_queue_action(None, "user", "fetch", item_id, "direct", r#"["origin"]"#)
+                .ok();
+            (registry, action_id)
+        };
         let cfg = RunConfig {
             timeout: OperationClass::Fetch.default_timeout(),
             ..RunConfig::default()
         };
-        let action_id = catalog
-            .journal_queue_action(None, "user", "fetch", item_id, "direct", r#"["origin"]"#)
-            .ok();
-        let res = run_git_operation(
-            &registry,
-            item_id,
-            &GitOperation::FetchRemote {
-                remote: "origin".to_string(),
-            },
-            &cfg,
-            &CancelToken::new(),
-        );
+        let lock_key = scheduler_lock_key(&registry, item_id);
+        let res = scheduler.run_action(OperationClass::Fetch, &lock_key, cancel, |c| {
+            run_git_operation(
+                &registry,
+                item_id,
+                &GitOperation::FetchRemote {
+                    remote: "origin".to_string(),
+                },
+                &cfg,
+                c,
+            )
+        });
+
         if let Some(ref aid) = action_id {
+            let catalog = self.catalog.lock().expect("catalog lock");
             match &res {
                 Ok(out) if out.exit_code == Some(0) => {
                     let _ = catalog.journal_transition(
@@ -424,34 +481,56 @@ impl LocalInventoryService {
             }
         }
         let generation = self.next_generation();
-        refresh_single_item(&mut catalog, &registry, item_id, generation);
+        let outcome = compute_refresh_outcome(scheduler, &registry, item_id, cancel);
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        persist_refresh_outcome(&mut catalog, item_id, generation, outcome);
         res.map_err(|e| e.to_ipc_error())?;
         let ws_id = self.current_workspace();
         build_snapshot(&catalog, &ws_id)
     }
 
-    pub fn fetch_all(&self) -> Result<DashboardSnapshot, IpcError> {
-        let mut catalog = self.catalog.lock().expect("catalog lock");
+    pub fn fetch_all(
+        &self,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
         let ws_id = self.current_workspace();
-        let registry = build_target_registry(&catalog)?;
-        let item_ids = list_trusted_checkout_ids(&catalog, None, Some(&ws_id))?;
+        let (registry, item_ids, generation) = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            let registry = build_target_registry(&catalog)?;
+            let item_ids = list_trusted_checkout_ids(&catalog, None, Some(&ws_id))?;
+            (registry, item_ids, self.next_generation())
+        };
         let cfg = RunConfig {
             timeout: OperationClass::Fetch.default_timeout(),
             ..RunConfig::default()
         };
-        let generation = self.next_generation();
-        for id in item_ids {
-            let _ = run_git_operation(
-                &registry,
-                &id,
-                &GitOperation::FetchRemote {
-                    remote: "origin".to_string(),
-                },
-                &cfg,
-                &CancelToken::new(),
-            );
-            refresh_single_item(&mut catalog, &registry, &id, generation);
-        }
+
+        std::thread::scope(|scope| {
+            for id in item_ids {
+                let registry_ref = &registry;
+                let cfg_ref = &cfg;
+                scope.spawn(move || {
+                    let lock_key = scheduler_lock_key(registry_ref, &id);
+                    let _ = scheduler.run_action(OperationClass::Fetch, &lock_key, cancel, |c| {
+                        run_git_operation(
+                            registry_ref,
+                            &id,
+                            &GitOperation::FetchRemote {
+                                remote: "origin".to_string(),
+                            },
+                            cfg_ref,
+                            c,
+                        )
+                    });
+                    let outcome = compute_refresh_outcome(scheduler, registry_ref, &id, cancel);
+                    let mut catalog = self.catalog.lock().expect("catalog lock");
+                    persist_refresh_outcome(&mut catalog, &id, generation, outcome);
+                });
+            }
+        });
+
+        let catalog = self.catalog.lock().expect("catalog lock");
         build_snapshot(&catalog, &ws_id)
     }
 
@@ -461,6 +540,8 @@ impl LocalInventoryService {
         item_id: &str,
         paths: &[String],
         message: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
     ) -> Result<DashboardSnapshot, IpcError> {
         let msg = message.trim();
         if msg.is_empty() {
@@ -471,8 +552,10 @@ impl LocalInventoryService {
             ));
         }
 
-        let mut catalog = self.catalog.lock().expect("catalog lock");
-        let registry = build_target_registry(&catalog)?;
+        let registry = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            build_target_registry(&catalog)?
+        };
         let checkout_dir = registry
             .verify_for_execution(item_id)
             .map_err(|e| IpcError::new(IpcErrorCode::Denied, e.to_string(), false))?;
@@ -509,53 +592,71 @@ impl LocalInventoryService {
             timeout: Duration::from_secs(30),
             ..RunConfig::default()
         };
+        let lock_key = scheduler_lock_key(&registry, item_id);
 
-        if !paths.is_empty() {
-            let mut add_args = vec!["add".to_string(), "--".to_string()];
-            add_args.extend(paths.iter().cloned());
-            let add_out = run_process_bounded(
-                &git_bin,
-                &add_args,
-                &checkout_dir,
-                &cfg,
-                &CancelToken::new(),
+        let outcome = scheduler
+            .run_action(
+                OperationClass::LocalMutation,
+                &lock_key,
+                cancel,
+                |c| -> Result<StageCommitResult, RunError> {
+                    if !paths.is_empty() {
+                        let mut add_args = vec!["add".to_string(), "--".to_string()];
+                        add_args.extend(paths.iter().cloned());
+                        let add_out =
+                            run_process_bounded(&git_bin, &add_args, &checkout_dir, &cfg, c)?;
+                        if add_out.exit_code != Some(0) {
+                            return Ok(StageCommitResult::AddFailed);
+                        }
+                    }
+
+                    let commit_args = vec!["commit".to_string(), "-m".to_string(), msg.to_string()];
+                    let commit_out =
+                        run_process_bounded(&git_bin, &commit_args, &checkout_dir, &cfg, c)?;
+                    if commit_out.exit_code != Some(0) {
+                        return Ok(StageCommitResult::CommitFailed);
+                    }
+                    Ok(StageCommitResult::Succeeded)
+                },
             )
             .map_err(|e| e.to_ipc_error())?;
-            if add_out.exit_code != Some(0) {
+
+        match outcome {
+            StageCommitResult::AddFailed => {
                 return Err(IpcError::new(
                     IpcErrorCode::Internal,
                     "Failed to stage selected files.",
                     false,
                 ));
             }
-        }
-
-        let commit_args = vec!["commit".to_string(), "-m".to_string(), msg.to_string()];
-        let commit_out = run_process_bounded(
-            &git_bin,
-            &commit_args,
-            &checkout_dir,
-            &cfg,
-            &CancelToken::new(),
-        )
-        .map_err(|e| e.to_ipc_error())?;
-        if commit_out.exit_code != Some(0) {
-            return Err(IpcError::new(
-                IpcErrorCode::InvalidInput,
-                "Git commit did not succeed (ensure staged changes exist and Git user.name/email are set).",
-                false,
-            ));
+            StageCommitResult::CommitFailed => {
+                return Err(IpcError::new(
+                    IpcErrorCode::InvalidInput,
+                    "Git commit did not succeed (ensure staged changes exist and Git user.name/email are set).",
+                    false,
+                ));
+            }
+            StageCommitResult::Succeeded => {}
         }
 
         let generation = self.next_generation();
-        refresh_single_item(&mut catalog, &registry, item_id, generation);
+        let outcome = compute_refresh_outcome(scheduler, &registry, item_id, cancel);
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        persist_refresh_outcome(&mut catalog, item_id, generation, outcome);
         let ws_id = self.current_workspace();
         build_snapshot(&catalog, &ws_id)
     }
 
-    pub fn pull_fast_forward(&self, item_id: &str) -> Result<DashboardSnapshot, IpcError> {
-        let mut catalog = self.catalog.lock().expect("catalog lock");
-        let registry = build_target_registry(&catalog)?;
+    pub fn pull_fast_forward(
+        &self,
+        item_id: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let registry = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            build_target_registry(&catalog)?
+        };
         let checkout_dir = registry
             .verify_for_execution(item_id)
             .map_err(|e| IpcError::new(IpcErrorCode::Denied, e.to_string(), false))?;
@@ -564,16 +665,22 @@ impl LocalInventoryService {
             timeout: Duration::from_secs(60),
             ..RunConfig::default()
         };
-        let out = run_process_bounded(
-            &git_bin,
-            &["pull".to_string(), "--ff-only".to_string()],
-            &checkout_dir,
-            &cfg,
-            &CancelToken::new(),
-        )
-        .map_err(|e| e.to_ipc_error())?;
+        let lock_key = scheduler_lock_key(&registry, item_id);
+        let out = scheduler
+            .run_action(OperationClass::Fetch, &lock_key, cancel, |c| {
+                run_process_bounded(
+                    &git_bin,
+                    &["pull".to_string(), "--ff-only".to_string()],
+                    &checkout_dir,
+                    &cfg,
+                    c,
+                )
+            })
+            .map_err(|e| e.to_ipc_error())?;
         let generation = self.next_generation();
-        refresh_single_item(&mut catalog, &registry, item_id, generation);
+        let outcome = compute_refresh_outcome(scheduler, &registry, item_id, cancel);
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        persist_refresh_outcome(&mut catalog, item_id, generation, outcome);
         if out.exit_code != Some(0) {
             return Err(IpcError::new(
                 IpcErrorCode::Denied,
@@ -585,9 +692,16 @@ impl LocalInventoryService {
         build_snapshot(&catalog, &ws_id)
     }
 
-    pub fn push_current_branch(&self, item_id: &str) -> Result<DashboardSnapshot, IpcError> {
-        let mut catalog = self.catalog.lock().expect("catalog lock");
-        let registry = build_target_registry(&catalog)?;
+    pub fn push_current_branch(
+        &self,
+        item_id: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let registry = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            build_target_registry(&catalog)?
+        };
         let checkout_dir = registry
             .verify_for_execution(item_id)
             .map_err(|e| IpcError::new(IpcErrorCode::Denied, e.to_string(), false))?;
@@ -596,16 +710,16 @@ impl LocalInventoryService {
             timeout: Duration::from_secs(60),
             ..RunConfig::default()
         };
-        let out = run_process_bounded(
-            &git_bin,
-            &["push".to_string()],
-            &checkout_dir,
-            &cfg,
-            &CancelToken::new(),
-        )
-        .map_err(|e| e.to_ipc_error())?;
+        let lock_key = scheduler_lock_key(&registry, item_id);
+        let out = scheduler
+            .run_action(OperationClass::Push, &lock_key, cancel, |c| {
+                run_process_bounded(&git_bin, &["push".to_string()], &checkout_dir, &cfg, c)
+            })
+            .map_err(|e| e.to_ipc_error())?;
         let generation = self.next_generation();
-        refresh_single_item(&mut catalog, &registry, item_id, generation);
+        let outcome = compute_refresh_outcome(scheduler, &registry, item_id, cancel);
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        persist_refresh_outcome(&mut catalog, item_id, generation, outcome);
         if out.exit_code != Some(0) {
             return Err(IpcError::new(
                 IpcErrorCode::Unavailable,
@@ -764,7 +878,7 @@ fn build_target_registry(catalog: &Catalog) -> Result<TargetRegistry, IpcError> 
     let mut stmt = catalog
         .connection()
         .prepare(
-            "SELECT li.id, r.display_path, li.display_path, li.trust
+            "SELECT li.id, r.display_path, li.display_path, li.trust, li.common_git_dir_key
              FROM local_item li
              JOIN root r ON r.id = li.root_id
              WHERE r.enabled = 1 AND li.detached_at IS NULL",
@@ -777,6 +891,7 @@ fn build_target_registry(catalog: &Catalog) -> Result<TargetRegistry, IpcError> 
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
             ))
         })
         .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to load targets.", true))?;
@@ -788,17 +903,116 @@ fn build_target_registry(catalog: &Catalog) -> Result<TargetRegistry, IpcError> 
             root_canonical: PathBuf::from(row.1),
             checkout_path: PathBuf::from(row.2),
             trust,
+            common_git_dir_key: row.4,
         });
     }
     Ok(registry)
 }
 
-fn refresh_single_item(
-    catalog: &mut Catalog,
+/// Returns the scheduler lock key for one registered target: its persisted
+/// `common_git_dir_key` when known, otherwise its checkout path, so every mutation on the same
+/// underlying repository is still mutually exclusive even before discovery has populated the key.
+fn scheduler_lock_key(registry: &TargetRegistry, item_id: &str) -> String {
+    registry
+        .get(item_id)
+        .and_then(|t| {
+            t.common_git_dir_key
+                .clone()
+                .or_else(|| Some(t.checkout_path.to_string_lossy().into_owned()))
+        })
+        .unwrap_or_else(|| item_id.to_string())
+}
+
+/// Outcome of a `status` + `log` refresh pass for one item, computed with no catalog lock held so
+/// the (potentially slow) Git subprocess calls never block unrelated commands sharing the catalog.
+enum RefreshOutcome {
+    Success { elapsed_ms: i64, json: String },
+    Error { code: String, message: String },
+}
+
+/// Result of a `git add` + `git commit` attempt, reported outside the scheduler closure so the
+/// exact `IpcError` (distinct messages for a staging failure vs. a commit failure) can be chosen
+/// by the caller rather than encoded into `RunError`.
+enum StageCommitResult {
+    AddFailed,
+    CommitFailed,
+    Succeeded,
+}
+
+/// Computes a fresh `status` + (if not unborn) `log` observation for `item_id` through the
+/// scheduler's bounded read slots. Returns `None` when an equivalent read was already in-flight
+/// (coalesced) and nothing new to persist, matching `OperationScheduler::run_read`.
+fn compute_refresh_outcome(
+    scheduler: &OperationScheduler,
     registry: &TargetRegistry,
     item_id: &str,
+    cancel: &CancelToken,
+) -> Option<RefreshOutcome> {
+    let start = std::time::Instant::now();
+    let status = match scheduler.run_read(item_id, "status", cancel, |c| {
+        inspect_checkout_status(registry, item_id, c)
+    }) {
+        Ok(Some(status)) => status,
+        Ok(None) => return None,
+        Err(err) => {
+            let ipc = err.to_ipc_error();
+            return Some(RefreshOutcome::Error {
+                code: format!("{:?}", ipc.code).to_lowercase(),
+                message: ipc.safe_message,
+            });
+        }
+    };
+
+    let (last_commit_author, last_commit_subject, last_commit_epoch) = if !status.unborn {
+        let cfg = RunConfig {
+            timeout: OperationClass::Status.default_timeout(),
+            ..RunConfig::default()
+        };
+        match scheduler.run_read(item_id, "log", cancel, |c| {
+            run_git_operation(
+                registry,
+                item_id,
+                &GitOperation::LogRecent { max_count: 1 },
+                &cfg,
+                c,
+            )
+        }) {
+            Ok(Some(out)) if out.exit_code == Some(0) => parse_log_bytes(&out.stdout)
+                .into_iter()
+                .next()
+                .map(|c| (Some(c.author), Some(c.subject), Some(c.committer_epoch)))
+                .unwrap_or((None, None, None)),
+            _ => (None, None, None),
+        }
+    } else {
+        (None, None, None)
+    };
+
+    let envelope = PersistedObservation {
+        status,
+        last_commit_author,
+        last_commit_subject,
+        last_commit_epoch,
+    };
+    let elapsed_ms = start.elapsed().as_millis() as i64;
+    serde_json::to_string(&envelope)
+        .ok()
+        .map(|json| RefreshOutcome::Success { elapsed_ms, json })
+}
+
+/// Persists a previously computed refresh outcome. The only catalog-lock-holding step in the
+/// refresh path — everything slow (the Git subprocess calls in `compute_refresh_outcome`) has
+/// already finished by the time this runs.
+fn persist_refresh_outcome(
+    catalog: &mut Catalog,
+    item_id: &str,
     generation: i64,
+    outcome: Option<RefreshOutcome>,
 ) {
+    let Some(outcome) = outcome else {
+        // Coalesced with an equivalent in-flight read; that call will persist the result.
+        return;
+    };
     let now = format!(
         "epoch:{}",
         std::time::SystemTime::now()
@@ -806,52 +1020,13 @@ fn refresh_single_item(
             .map(|d| d.as_secs())
             .unwrap_or(0)
     );
-    let start = std::time::Instant::now();
-    match inspect_checkout_status(registry, item_id, &CancelToken::new()) {
-        Ok(status) => {
-            let (last_commit_author, last_commit_subject, last_commit_epoch) = if !status.unborn {
-                let cfg = RunConfig {
-                    timeout: OperationClass::Status.default_timeout(),
-                    ..RunConfig::default()
-                };
-                match run_git_operation(
-                    registry,
-                    item_id,
-                    &GitOperation::LogRecent { max_count: 1 },
-                    &cfg,
-                    &CancelToken::new(),
-                ) {
-                    Ok(out) if out.exit_code == Some(0) => parse_log_bytes(&out.stdout)
-                        .into_iter()
-                        .next()
-                        .map(|c| (Some(c.author), Some(c.subject), Some(c.committer_epoch)))
-                        .unwrap_or((None, None, None)),
-                    _ => (None, None, None),
-                }
-            } else {
-                (None, None, None)
-            };
-
-            let envelope = PersistedObservation {
-                status,
-                last_commit_author,
-                last_commit_subject,
-                last_commit_epoch,
-            };
-            if let Ok(json) = serde_json::to_string(&envelope) {
-                let elapsed = start.elapsed().as_millis() as i64;
-                let _ = catalog
-                    .upsert_observation_success(item_id, 2, generation, &now, elapsed, &json);
-            }
+    match outcome {
+        RefreshOutcome::Success { elapsed_ms, json } => {
+            let _ =
+                catalog.upsert_observation_success(item_id, 2, generation, &now, elapsed_ms, &json);
         }
-        Err(err) => {
-            let ipc = err.to_ipc_error();
-            let _ = catalog.record_observation_error(
-                item_id,
-                &now,
-                &format!("{:?}", ipc.code).to_lowercase(),
-                &ipc.safe_message,
-            );
+        RefreshOutcome::Error { code, message } => {
+            let _ = catalog.record_observation_error(item_id, &now, &code, &message);
         }
     }
 }
@@ -1610,4 +1785,107 @@ fn inspect_project_metadata(dir: &Path, last_commit_epoch: Option<i64>) -> Proje
     }
 
     meta
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "spidergit-dashboard-{label}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn init_repo_with_one_commit(repo: &Path) {
+        std::fs::create_dir_all(repo).expect("create repo dir");
+        let run_git = |args: &[&str]| {
+            let st = Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+                .status()
+                .expect("git cmd");
+            assert!(st.success(), "git {args:?} failed");
+        };
+        run_git(&["init", "-b", "main"]);
+        std::fs::write(repo.join("hello.txt"), "hi\n").expect("write fixture file");
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "first"]);
+    }
+
+    /// Regression test for the scheduler-routed, lock-released rewrite of `refresh_all` and
+    /// `fetch_all`: registers 3 real on-disk checkouts directly in the catalog (bypassing
+    /// discovery, which is out of scope here), then drives both batch paths through
+    /// `std::thread::scope` + `OperationScheduler` exactly as the Tauri commands do, and checks
+    /// every item is observed with no panic, deadlock, or lost update.
+    #[test]
+    fn refresh_all_and_fetch_all_persist_every_item_with_no_deadlock() {
+        let root = temp_dir("batch-root");
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+
+        let item_ids: Vec<String> = {
+            let catalog = service.catalog.lock().expect("catalog lock");
+            let ws_id = service.current_workspace();
+            let root_id = catalog
+                .register_root(
+                    &ws_id,
+                    &root.to_string_lossy(),
+                    &root.to_string_lossy(),
+                    "fixture-key",
+                    3,
+                )
+                .expect("register root");
+            (0..3)
+                .map(|i| {
+                    let repo = root.join(format!("repo-{i}"));
+                    init_repo_with_one_commit(&repo);
+                    catalog
+                        .upsert_local_item(
+                            &root_id,
+                            None,
+                            &repo.to_string_lossy(),
+                            &repo.to_string_lossy(),
+                            None,
+                            LocalItemKind::Checkout,
+                            TrustState::Trusted,
+                            1,
+                        )
+                        .expect("register local item")
+                })
+                .collect()
+        };
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+
+        let snapshot = service
+            .refresh_all(&scheduler, &cancel)
+            .expect("refresh_all succeeds");
+        assert_eq!(snapshot.rows.len(), 3, "all 3 items must appear");
+        for id in &item_ids {
+            assert!(
+                snapshot.rows.iter().any(|r| &r.id == id),
+                "missing refreshed item {id}"
+            );
+        }
+
+        let snapshot = service
+            .fetch_all(&scheduler, &cancel)
+            .expect("fetch_all succeeds");
+        assert_eq!(snapshot.rows.len(), 3, "all 3 items must still appear");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

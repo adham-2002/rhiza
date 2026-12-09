@@ -41,6 +41,7 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  Square,
   Star,
   Sun,
   Terminal,
@@ -49,6 +50,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  cancelJob,
   checkHealth,
   connectProviderAccount,
   createWorkspace,
@@ -1536,6 +1538,20 @@ export function App({
                     <Download className="h-3.5 w-3.5" />
                     Sync All
                   </button>
+
+                  {(busyAction === "Refreshing…" || busyAction === "Syncing all…") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void cancelJob(busyAction === "Refreshing…" ? "refresh_all" : "fetch_all");
+                      }}
+                      title="Stop the in-progress batch operation"
+                      className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-red-500/40 px-2.5 text-xs font-medium text-red-500 transition hover:bg-red-500/10"
+                    >
+                      <Square className="h-3.5 w-3.5" />
+                      Stop
+                    </button>
+                  )}
 
                   <button
                     type="button"

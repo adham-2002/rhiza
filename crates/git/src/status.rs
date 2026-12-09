@@ -121,6 +121,7 @@ mod tests {
             root_canonical: root.clone(),
             checkout_path: repo.clone(),
             trust: TrustState::Trusted,
+            common_git_dir_key: None,
         });
 
         // Unborn repo has empty history and unborn=true
