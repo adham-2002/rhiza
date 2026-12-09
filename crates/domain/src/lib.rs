@@ -1,0 +1,99 @@
+pub mod batch;
+pub mod dashboard;
+pub mod discovery;
+pub mod error;
+pub mod filters;
+pub mod health;
+pub mod identity;
+pub mod matching;
+pub mod remote_key;
+pub mod status;
+
+pub use dashboard::{
+    DashboardSnapshot, InventoryRow, ProviderAccountSummary, RootSummary, WorkspaceSummary,
+};
+pub use discovery::{
+    DEFAULT_EXCLUSIONS, DEFAULT_SCAN_DEPTH, DiscoveredEntry, DiscoveryIssue, DiscoveryReport,
+    ManifestKind, normalize_canonical_key, paths_overlap,
+};
+pub use error::{IpcError, IpcErrorCode, sanitize_safe_message};
+pub use filters::{
+    AuthorIdentity, FilterSpec, FilterableItem, IdentitySource, ResolvedIdentity, matches_filter,
+    resolve_author_identity,
+};
+pub use health::{GitToolStatus, HEALTH_SCHEMA_VERSION, HealthResponse};
+pub use identity::{
+    AnnotationTargetKind, LocalItemKind, ProviderKind, RemoteDirection, TrustState,
+};
+pub use status::{CheckoutDetail, CheckoutStatus, CommitSummary, RemoteEntry, StatusFileEntry};
+
+#[cfg(all(test, feature = "ts-bindings"))]
+mod ts_binding_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use ts_rs::TS;
+
+    fn bindings_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("apps")
+            .join("desktop")
+            .join("src")
+            .join("lib")
+            .join("bindings")
+    }
+
+    fn normalize_newlines(input: &str) -> String {
+        input.replace("\r\n", "\n")
+    }
+
+    fn assert_binding_matches<T: TS + 'static>(file_name: &str) {
+        let path = bindings_dir().join(file_name);
+        let cfg = ts_rs::Config::default();
+        let generated =
+            normalize_newlines(&T::export_to_string(&cfg).expect("generate TS binding"));
+        if std::env::var_os("SPIDERGIT_UPDATE_BINDINGS").is_some() {
+            std::fs::create_dir_all(bindings_dir()).expect("create bindings dir");
+            std::fs::write(&path, &generated).expect("write TS binding");
+            return;
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+            panic!(
+                "Missing generated TS binding file: {}. Run with SPIDERGIT_UPDATE_BINDINGS=1 cargo test -p spidergit-domain --features ts-bindings",
+                file_name
+            )
+        });
+        assert_eq!(
+            normalize_newlines(&committed),
+            generated,
+            "TypeScript binding drift detected in {file_name}. Regenerate with SPIDERGIT_UPDATE_BINDINGS=1 cargo test -p spidergit-domain --features ts-bindings"
+        );
+    }
+
+    #[test]
+    fn ts_bindings_match_committed_files() {
+        assert_binding_matches::<IpcErrorCode>("IpcErrorCode.ts");
+        assert_binding_matches::<IpcError>("IpcError.ts");
+        assert_binding_matches::<GitToolStatus>("GitToolStatus.ts");
+        assert_binding_matches::<HealthResponse>("HealthResponse.ts");
+        assert_binding_matches::<LocalItemKind>("LocalItemKind.ts");
+        assert_binding_matches::<ManifestKind>("ManifestKind.ts");
+        assert_binding_matches::<DiscoveredEntry>("DiscoveredEntry.ts");
+        assert_binding_matches::<DiscoveryIssue>("DiscoveryIssue.ts");
+        assert_binding_matches::<DiscoveryReport>("DiscoveryReport.ts");
+        assert_binding_matches::<RemoteDirection>("RemoteDirection.ts");
+        assert_binding_matches::<StatusFileEntry>("StatusFileEntry.ts");
+        assert_binding_matches::<CheckoutStatus>("CheckoutStatus.ts");
+        assert_binding_matches::<CommitSummary>("CommitSummary.ts");
+        assert_binding_matches::<RemoteEntry>("RemoteEntry.ts");
+        assert_binding_matches::<CheckoutDetail>("CheckoutDetail.ts");
+        assert_binding_matches::<TrustState>("TrustState.ts");
+        assert_binding_matches::<ProviderKind>("ProviderKind.ts");
+        assert_binding_matches::<WorkspaceSummary>("WorkspaceSummary.ts");
+        assert_binding_matches::<ProviderAccountSummary>("ProviderAccountSummary.ts");
+        assert_binding_matches::<RootSummary>("RootSummary.ts");
+        assert_binding_matches::<InventoryRow>("InventoryRow.ts");
+        assert_binding_matches::<DashboardSnapshot>("DashboardSnapshot.ts");
+    }
+}

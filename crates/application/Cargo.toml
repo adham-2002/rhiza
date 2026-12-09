@@ -1,0 +1,21 @@
+[package]
+name = "spidergit-application"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+writes = []
+providers = []
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+spidergit-domain.workspace = true
+spidergit-git.workspace = true
+spidergit-storage.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

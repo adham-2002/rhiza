@@ -1,0 +1,155 @@
+use spidergit_application::LocalInventoryService;
+use spidergit_domain::{CheckoutDetail, DashboardSnapshot, IpcError};
+use std::sync::Arc;
+use tauri::State;
+
+#[tauri::command]
+pub fn get_dashboard_snapshot(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.get_snapshot()
+}
+
+#[tauri::command]
+pub fn create_workspace(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    label: String,
+    identity_ref: Option<String>,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.create_workspace(&label, identity_ref.as_deref())
+}
+
+#[tauri::command]
+pub fn switch_workspace(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    workspace_id: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.switch_workspace(&workspace_id)
+}
+
+#[tauri::command]
+pub fn connect_provider_account(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    provider: String,
+    instance_url: String,
+    label: String,
+    token: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.connect_provider_account(&provider, &instance_url, &label, &token)
+}
+
+#[tauri::command]
+pub fn disconnect_provider_account(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    account_id: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.disconnect_provider_account(&account_id)
+}
+
+#[tauri::command]
+pub fn save_item_annotation(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    item_id: String,
+    note: String,
+    pinned: bool,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.save_item_annotation(&item_id, &note, pinned)
+}
+
+#[tauri::command]
+pub fn register_and_scan_root(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    path: String,
+    depth: u32,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.register_and_scan_root(&path, depth)
+}
+
+#[tauri::command]
+pub fn detach_root(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    root_id: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.detach_root(&root_id)
+}
+
+#[tauri::command]
+pub fn trust_item_and_scan(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    item_id: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.trust_item_and_scan(&item_id)
+}
+
+#[tauri::command]
+pub fn trust_root_and_scan(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    root_id: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.trust_root_and_scan(&root_id)
+}
+
+#[tauri::command]
+pub fn refresh_all_checkouts(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.refresh_all()
+}
+
+#[tauri::command]
+pub fn fetch_item(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    item_id: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.fetch_item(&item_id)
+}
+
+#[tauri::command]
+pub fn fetch_all_checkouts(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.fetch_all()
+}
+
+#[tauri::command]
+pub fn stage_and_commit(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    item_id: String,
+    paths: Vec<String>,
+    message: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.stage_and_commit(&item_id, &paths, &message)
+}
+
+#[tauri::command]
+pub fn pull_fast_forward(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    item_id: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.pull_fast_forward(&item_id)
+}
+
+#[tauri::command]
+pub fn push_current_branch(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    item_id: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.push_current_branch(&item_id)
+}
+
+#[tauri::command]
+pub fn get_checkout_detail(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    item_id: String,
+) -> Result<CheckoutDetail, IpcError> {
+    inventory.get_checkout_detail(&item_id)
+}
+
+#[tauri::command]
+pub fn open_in_launcher(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    item_id: String,
+    launcher: String,
+) -> Result<(), IpcError> {
+    inventory.open_in_launcher(&item_id, &launcher)
+}

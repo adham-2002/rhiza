@@ -1,0 +1,11 @@
+node_modules/
+dist/
+target/
+pnpm-lock.yaml
+Cargo.lock
+docs/
+.claude/
+CLAUDE.md
+README.md
+apps/desktop/src-tauri/gen/
+apps/desktop/src/lib/bindings/

@@ -1,0 +1,1579 @@
+use crate::discovery::{
+    DiscoveryServiceError, detach_root, register_root_checked, scan_and_persist_root,
+};
+use spidergit_domain::{
+    AnnotationTargetKind, CheckoutDetail, CheckoutStatus, DashboardSnapshot, InventoryRow,
+    IpcError, IpcErrorCode, LocalItemKind, ProviderAccountSummary, ProviderKind, RootSummary,
+    TrustState, WorkspaceSummary,
+};
+use spidergit_git::operation::GitOperation;
+use spidergit_git::parsers::parse_log_bytes;
+use spidergit_git::runner::{
+    CancelToken, RunConfig, resolve_trusted_git, run_git_operation, run_process_bounded,
+};
+use spidergit_git::secrets::scan_content_for_secrets;
+use spidergit_git::{
+    OperationClass, RegisteredTarget, ScanOptions, TargetRegistry, inspect_checkout_detail,
+    inspect_checkout_status,
+};
+use spidergit_storage::Catalog;
+use spidergit_storage::journal::ActionState;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedObservation {
+    status: CheckoutStatus,
+    #[serde(default)]
+    last_commit_author: Option<String>,
+    #[serde(default)]
+    last_commit_subject: Option<String>,
+    #[serde(default)]
+    last_commit_epoch: Option<i64>,
+}
+
+pub struct LocalInventoryService {
+    catalog: Mutex<Catalog>,
+    active_workspace_id: Mutex<String>,
+    generation: AtomicI64,
+}
+
+impl LocalInventoryService {
+    pub fn open(db_path: &Path) -> Result<Self, IpcError> {
+        let catalog = Catalog::open(db_path).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Internal,
+                "Failed to open local catalog database.",
+                false,
+            )
+        })?;
+        let _ = catalog.recover_abandoned_actions();
+        let ws_id = ensure_default_workspace(&catalog)?;
+        Ok(Self {
+            catalog: Mutex::new(catalog),
+            active_workspace_id: Mutex::new(ws_id),
+            generation: AtomicI64::new(1),
+        })
+    }
+
+    pub fn open_in_memory() -> Result<Self, IpcError> {
+        let catalog = Catalog::open_in_memory().map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Internal,
+                "Failed to open in-memory catalog.",
+                false,
+            )
+        })?;
+        let ws_id = ensure_default_workspace(&catalog)?;
+        Ok(Self {
+            catalog: Mutex::new(catalog),
+            active_workspace_id: Mutex::new(ws_id),
+            generation: AtomicI64::new(1),
+        })
+    }
+
+    fn next_generation(&self) -> i64 {
+        self.generation.fetch_add(1, Ordering::SeqCst)
+    }
+
+    fn current_workspace(&self) -> String {
+        self.active_workspace_id.lock().expect("ws lock").clone()
+    }
+
+    pub fn get_snapshot(&self) -> Result<DashboardSnapshot, IpcError> {
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let ws_id = self.current_workspace();
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn create_workspace(
+        &self,
+        label: &str,
+        identity_ref: Option<&str>,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Workspace name cannot be empty.",
+                false,
+            ));
+        }
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let new_id = catalog
+            .create_workspace(trimmed, identity_ref.filter(|s| !s.trim().is_empty()))
+            .map_err(|_| {
+                IpcError::new(IpcErrorCode::Internal, "Failed to create workspace.", true)
+            })?;
+        *self.active_workspace_id.lock().expect("ws lock") = new_id.clone();
+        build_snapshot(&catalog, &new_id)
+    }
+
+    pub fn switch_workspace(&self, workspace_id: &str) -> Result<DashboardSnapshot, IpcError> {
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let exists: i64 = catalog
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM workspace WHERE id = ?1",
+                [workspace_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if exists == 0 {
+            return Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "Selected workspace does not exist.",
+                false,
+            ));
+        }
+        *self.active_workspace_id.lock().expect("ws lock") = workspace_id.to_string();
+        build_snapshot(&catalog, workspace_id)
+    }
+
+    pub fn connect_provider_account(
+        &self,
+        provider: &str,
+        instance_url: &str,
+        label: &str,
+        token: &str,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let kind = match provider.to_ascii_lowercase().as_str() {
+            "github" => ProviderKind::Github,
+            "gitlab" => ProviderKind::Gitlab,
+            _ => {
+                return Err(IpcError::new(
+                    IpcErrorCode::InvalidInput,
+                    "Provider must be 'github' or 'gitlab'.",
+                    false,
+                ));
+            }
+        };
+        let url_trimmed = instance_url.trim().trim_end_matches('/');
+        if !url_trimmed.starts_with("https://") || url_trimmed.contains('@') {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Provider URL must use HTTPS without embedded credentials.",
+                false,
+            ));
+        }
+        let token_trimmed = token.trim();
+        if token_trimmed.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Personal Access Token is required to authenticate your account.",
+                false,
+            ));
+        }
+        if token_trimmed.contains('\n') || token_trimmed.contains('\r') {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Token contains invalid newline characters.",
+                false,
+            ));
+        }
+
+        // Verify token live against the provider API (token passed via stdin, never in argv)
+        let verified_login = verify_provider_token(kind, url_trimmed, token_trimmed)?;
+
+        let instance_key = url_trimmed
+            .trim_start_matches("https://")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        let display_label = if label.trim().is_empty() {
+            format!("@{verified_login}")
+        } else {
+            format!("{} (@{verified_login})", label.trim())
+        };
+
+        let id = format!(
+            "acc-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+
+        // Persist token encrypted per-user (never written to SQLite)
+        store_protected_token(&id, token_trimmed)?;
+
+        let catalog = self.catalog.lock().expect("catalog lock");
+        catalog
+            .connection()
+            .execute(
+                "INSERT INTO account (id, provider, instance_key, principal_id, label, credential_ref, last_success_at, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, datetime('now'), datetime('now'), datetime('now'))",
+                rusqlite::params![
+                    id,
+                    kind.as_str(),
+                    instance_key,
+                    verified_login.to_ascii_lowercase(),
+                    display_label,
+                    format!("dpapi:{id}")
+                ],
+            )
+            .map_err(|_| {
+                let _ = delete_protected_token(&id);
+                IpcError::new(
+                    IpcErrorCode::InvalidInput,
+                    "This provider account is already connected.",
+                    false,
+                )
+            })?;
+        let ws_id = self.current_workspace();
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn disconnect_provider_account(
+        &self,
+        account_id: &str,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let _ = delete_protected_token(account_id);
+        let catalog = self.catalog.lock().expect("catalog lock");
+        catalog
+            .connection()
+            .execute("DELETE FROM account WHERE id = ?1", [account_id])
+            .map_err(|_| {
+                IpcError::new(
+                    IpcErrorCode::Internal,
+                    "Failed to disconnect account.",
+                    true,
+                )
+            })?;
+        let ws_id = self.current_workspace();
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn save_item_annotation(
+        &self,
+        item_id: &str,
+        note: &str,
+        pinned: bool,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let catalog = self.catalog.lock().expect("catalog lock");
+        catalog
+            .set_annotation(AnnotationTargetKind::LocalItem, item_id, note, pinned)
+            .map_err(|_| {
+                IpcError::new(IpcErrorCode::Internal, "Failed to save note or pin.", true)
+            })?;
+        let ws_id = self.current_workspace();
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn register_and_scan_root(
+        &self,
+        path_str: &str,
+        depth: u32,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let path = PathBuf::from(path_str.trim());
+        if !path.is_dir() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Selected folder does not exist or is not a directory.",
+                false,
+            ));
+        }
+
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let ws_id = self.current_workspace();
+        let root_id = register_root_checked(&catalog, &ws_id, &path, i64::from(depth)).map_err(
+            |e| match e {
+                DiscoveryServiceError::OverlappingRoot => IpcError::new(
+                    IpcErrorCode::InvalidInput,
+                    "This folder overlaps an already registered root.",
+                    false,
+                ),
+                DiscoveryServiceError::ScanFailed(msg) => {
+                    IpcError::new(IpcErrorCode::Unavailable, msg, true)
+                }
+                DiscoveryServiceError::Storage(_) => IpcError::new(
+                    IpcErrorCode::Internal,
+                    "Failed to persist root registration.",
+                    true,
+                ),
+            },
+        )?;
+
+        let generation = self.next_generation();
+        let options = ScanOptions {
+            max_depth: depth,
+            ..ScanOptions::default()
+        };
+        let _ = scan_and_persist_root(&catalog, &root_id, &path, &options, generation);
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn detach_root(&self, root_id: &str) -> Result<DashboardSnapshot, IpcError> {
+        let catalog = self.catalog.lock().expect("catalog lock");
+        detach_root(&catalog, root_id).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Internal,
+                "Failed to detach root from catalog.",
+                true,
+            )
+        })?;
+        let ws_id = self.current_workspace();
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn trust_item_and_scan(&self, item_id: &str) -> Result<DashboardSnapshot, IpcError> {
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        catalog
+            .connection()
+            .execute(
+                "UPDATE local_item SET trust = 'trusted', updated_at = datetime('now') WHERE id = ?1",
+                [item_id],
+            )
+            .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to trust checkout.", true))?;
+
+        let registry = build_target_registry(&catalog)?;
+        let generation = self.next_generation();
+        refresh_single_item(&mut catalog, &registry, item_id, generation);
+        let ws_id = self.current_workspace();
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn trust_root_and_scan(&self, root_id: &str) -> Result<DashboardSnapshot, IpcError> {
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        catalog
+            .connection()
+            .execute(
+                "UPDATE local_item SET trust = 'trusted', updated_at = datetime('now')
+                 WHERE root_id = ?1 AND kind = 'checkout' AND detached_at IS NULL",
+                [root_id],
+            )
+            .map_err(|_| {
+                IpcError::new(
+                    IpcErrorCode::Internal,
+                    "Failed to trust checkouts in root.",
+                    true,
+                )
+            })?;
+
+        let registry = build_target_registry(&catalog)?;
+        let item_ids = list_trusted_checkout_ids(&catalog, Some(root_id), None)?;
+        let generation = self.next_generation();
+        for id in item_ids {
+            refresh_single_item(&mut catalog, &registry, &id, generation);
+        }
+        let ws_id = self.current_workspace();
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn refresh_all(&self) -> Result<DashboardSnapshot, IpcError> {
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        let ws_id = self.current_workspace();
+        let registry = build_target_registry(&catalog)?;
+        let item_ids = list_trusted_checkout_ids(&catalog, None, Some(&ws_id))?;
+        let generation = self.next_generation();
+        for id in item_ids {
+            refresh_single_item(&mut catalog, &registry, &id, generation);
+        }
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn fetch_item(&self, item_id: &str) -> Result<DashboardSnapshot, IpcError> {
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        let registry = build_target_registry(&catalog)?;
+        let cfg = RunConfig {
+            timeout: OperationClass::Fetch.default_timeout(),
+            ..RunConfig::default()
+        };
+        let action_id = catalog
+            .journal_queue_action(None, "user", "fetch", item_id, "direct", r#"["origin"]"#)
+            .ok();
+        let res = run_git_operation(
+            &registry,
+            item_id,
+            &GitOperation::FetchRemote {
+                remote: "origin".to_string(),
+            },
+            &cfg,
+            &CancelToken::new(),
+        );
+        if let Some(ref aid) = action_id {
+            match &res {
+                Ok(out) if out.exit_code == Some(0) => {
+                    let _ = catalog.journal_transition(
+                        aid,
+                        ActionState::Succeeded,
+                        None,
+                        Some(0),
+                        None,
+                    );
+                }
+                Ok(out) => {
+                    let _ = catalog.journal_transition(
+                        aid,
+                        ActionState::Failed,
+                        Some("fetch_failed"),
+                        out.exit_code,
+                        Some(&String::from_utf8_lossy(&out.stderr)),
+                    );
+                }
+                Err(e) => {
+                    let _ = catalog.journal_transition(
+                        aid,
+                        ActionState::Failed,
+                        Some("fetch_error"),
+                        None,
+                        Some(&e.to_string()),
+                    );
+                }
+            }
+        }
+        let generation = self.next_generation();
+        refresh_single_item(&mut catalog, &registry, item_id, generation);
+        res.map_err(|e| e.to_ipc_error())?;
+        let ws_id = self.current_workspace();
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn fetch_all(&self) -> Result<DashboardSnapshot, IpcError> {
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        let ws_id = self.current_workspace();
+        let registry = build_target_registry(&catalog)?;
+        let item_ids = list_trusted_checkout_ids(&catalog, None, Some(&ws_id))?;
+        let cfg = RunConfig {
+            timeout: OperationClass::Fetch.default_timeout(),
+            ..RunConfig::default()
+        };
+        let generation = self.next_generation();
+        for id in item_ids {
+            let _ = run_git_operation(
+                &registry,
+                &id,
+                &GitOperation::FetchRemote {
+                    remote: "origin".to_string(),
+                },
+                &cfg,
+                &CancelToken::new(),
+            );
+            refresh_single_item(&mut catalog, &registry, &id, generation);
+        }
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    /// Stages explicit literal paths, runs secret review, and commits with the provided message.
+    pub fn stage_and_commit(
+        &self,
+        item_id: &str,
+        paths: &[String],
+        message: &str,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let msg = message.trim();
+        if msg.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Commit message cannot be empty.",
+                false,
+            ));
+        }
+
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        let registry = build_target_registry(&catalog)?;
+        let checkout_dir = registry
+            .verify_for_execution(item_id)
+            .map_err(|e| IpcError::new(IpcErrorCode::Denied, e.to_string(), false))?;
+
+        // Secret review on selected files before staging/committing.
+        for rel in paths {
+            let full = checkout_dir.join(rel);
+            let bytes = std::fs::read(&full).unwrap_or_default();
+            let findings = scan_content_for_secrets(rel, &bytes);
+            if let Some(hit) = findings.first() {
+                return Err(IpcError::new(
+                    IpcErrorCode::Denied,
+                    format!(
+                        "Commit blocked by secret review ({} in {}). Remove secret or add to .gitignore.",
+                        hit.rule, hit.path
+                    ),
+                    false,
+                ));
+            }
+        }
+
+        let git_bin = resolve_trusted_git(&checkout_dir, None).map_err(|e| e.to_ipc_error())?;
+        let cfg = RunConfig {
+            timeout: Duration::from_secs(30),
+            ..RunConfig::default()
+        };
+
+        if !paths.is_empty() {
+            let mut add_args = vec!["add".to_string(), "--".to_string()];
+            add_args.extend(paths.iter().cloned());
+            let add_out = run_process_bounded(
+                &git_bin,
+                &add_args,
+                &checkout_dir,
+                &cfg,
+                &CancelToken::new(),
+            )
+            .map_err(|e| e.to_ipc_error())?;
+            if add_out.exit_code != Some(0) {
+                return Err(IpcError::new(
+                    IpcErrorCode::Internal,
+                    "Failed to stage selected files.",
+                    false,
+                ));
+            }
+        }
+
+        let commit_args = vec!["commit".to_string(), "-m".to_string(), msg.to_string()];
+        let commit_out = run_process_bounded(
+            &git_bin,
+            &commit_args,
+            &checkout_dir,
+            &cfg,
+            &CancelToken::new(),
+        )
+        .map_err(|e| e.to_ipc_error())?;
+        if commit_out.exit_code != Some(0) {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Git commit did not succeed (ensure staged changes exist and Git user.name/email are set).",
+                false,
+            ));
+        }
+
+        let generation = self.next_generation();
+        refresh_single_item(&mut catalog, &registry, item_id, generation);
+        let ws_id = self.current_workspace();
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn pull_fast_forward(&self, item_id: &str) -> Result<DashboardSnapshot, IpcError> {
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        let registry = build_target_registry(&catalog)?;
+        let checkout_dir = registry
+            .verify_for_execution(item_id)
+            .map_err(|e| IpcError::new(IpcErrorCode::Denied, e.to_string(), false))?;
+        let git_bin = resolve_trusted_git(&checkout_dir, None).map_err(|e| e.to_ipc_error())?;
+        let cfg = RunConfig {
+            timeout: Duration::from_secs(60),
+            ..RunConfig::default()
+        };
+        let out = run_process_bounded(
+            &git_bin,
+            &["pull".to_string(), "--ff-only".to_string()],
+            &checkout_dir,
+            &cfg,
+            &CancelToken::new(),
+        )
+        .map_err(|e| e.to_ipc_error())?;
+        let generation = self.next_generation();
+        refresh_single_item(&mut catalog, &registry, item_id, generation);
+        if out.exit_code != Some(0) {
+            return Err(IpcError::new(
+                IpcErrorCode::Denied,
+                "Fast-forward pull blocked (diverged history, dirty worktree, or missing upstream).",
+                false,
+            ));
+        }
+        let ws_id = self.current_workspace();
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn push_current_branch(&self, item_id: &str) -> Result<DashboardSnapshot, IpcError> {
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        let registry = build_target_registry(&catalog)?;
+        let checkout_dir = registry
+            .verify_for_execution(item_id)
+            .map_err(|e| IpcError::new(IpcErrorCode::Denied, e.to_string(), false))?;
+        let git_bin = resolve_trusted_git(&checkout_dir, None).map_err(|e| e.to_ipc_error())?;
+        let cfg = RunConfig {
+            timeout: Duration::from_secs(60),
+            ..RunConfig::default()
+        };
+        let out = run_process_bounded(
+            &git_bin,
+            &["push".to_string()],
+            &checkout_dir,
+            &cfg,
+            &CancelToken::new(),
+        )
+        .map_err(|e| e.to_ipc_error())?;
+        let generation = self.next_generation();
+        refresh_single_item(&mut catalog, &registry, item_id, generation);
+        if out.exit_code != Some(0) {
+            return Err(IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Push failed (non-fast-forward, missing upstream, or authentication required).",
+                true,
+            ));
+        }
+        let ws_id = self.current_workspace();
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn get_checkout_detail(&self, item_id: &str) -> Result<CheckoutDetail, IpcError> {
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let registry = build_target_registry(&catalog)?;
+        drop(catalog);
+        inspect_checkout_detail(&registry, item_id, 20, &CancelToken::new())
+            .map_err(|e| e.to_ipc_error())
+    }
+
+    /// Launches an approved local tool (`explorer`, `terminal`, or `vscode`) on a registered item
+    /// using direct executable arguments with zero shell interpolation.
+    pub fn open_in_launcher(&self, item_id: &str, launcher: &str) -> Result<(), IpcError> {
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let path_str: String = catalog
+            .connection()
+            .query_row(
+                "SELECT li.display_path FROM local_item li
+                 JOIN root r ON r.id = li.root_id
+                 WHERE li.id = ?1 AND r.enabled = 1 AND li.detached_at IS NULL",
+                [item_id],
+                |row| row.get(0),
+            )
+            .map_err(|_| {
+                IpcError::new(
+                    IpcErrorCode::Missing,
+                    "Selected project is not registered.",
+                    false,
+                )
+            })?;
+        drop(catalog);
+
+        let dir = PathBuf::from(&path_str);
+        if !dir.is_dir() {
+            return Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "Project directory does not exist on disk.",
+                false,
+            ));
+        }
+
+        let mut cmd = match launcher {
+            "explorer" => {
+                let mut c = std::process::Command::new("explorer.exe");
+                c.arg(&dir);
+                c
+            }
+            "terminal" => {
+                let mut c = std::process::Command::new("wt.exe");
+                c.arg("-d").arg(&dir);
+                c
+            }
+            "vscode" => {
+                let mut c = std::process::Command::new("code.cmd");
+                c.arg(&dir);
+                c
+            }
+            "remote" => {
+                let Some(url) = extract_origin_web_url(&dir) else {
+                    return Err(IpcError::new(
+                        IpcErrorCode::Missing,
+                        "No HTTPS remote URL found for this repository.",
+                        false,
+                    ));
+                };
+                let mut c = std::process::Command::new("explorer.exe");
+                c.arg(&url);
+                c
+            }
+            _ => {
+                return Err(IpcError::new(
+                    IpcErrorCode::InvalidInput,
+                    "Unsupported launcher requested.",
+                    false,
+                ));
+            }
+        };
+
+        cmd.spawn().map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                format!("Launcher '{launcher}' was not found on PATH."),
+                false,
+            )
+        })?;
+        Ok(())
+    }
+}
+
+fn ensure_default_workspace(catalog: &Catalog) -> Result<String, IpcError> {
+    if let Ok(id) = catalog.connection().query_row::<String, _, _>(
+        "SELECT id FROM workspace LIMIT 1",
+        [],
+        |row| row.get(0),
+    ) {
+        return Ok(id);
+    }
+    catalog
+        .create_workspace("Local Workspace", None)
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to create workspace.", false))
+}
+
+fn list_trusted_checkout_ids(
+    catalog: &Catalog,
+    root_filter: Option<&str>,
+    workspace_filter: Option<&str>,
+) -> Result<Vec<String>, IpcError> {
+    let conn = catalog.connection();
+    let mut ids = Vec::new();
+    if let Some(root_id) = root_filter {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id FROM local_item
+                 WHERE root_id = ?1 AND kind = 'checkout' AND trust = 'trusted' AND detached_at IS NULL",
+            )
+            .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query checkouts.", true))?;
+        let rows = stmt
+            .query_map([root_id], |row| row.get::<_, String>(0))
+            .map_err(|_| {
+                IpcError::new(IpcErrorCode::Internal, "Failed to query checkouts.", true)
+            })?;
+        for r in rows.flatten() {
+            ids.push(r);
+        }
+    } else if let Some(ws_id) = workspace_filter {
+        let mut stmt = conn
+            .prepare(
+                "SELECT li.id FROM local_item li
+                 JOIN root r ON r.id = li.root_id
+                 WHERE r.workspace_id = ?1 AND r.enabled = 1 AND li.kind = 'checkout' AND li.trust = 'trusted' AND li.detached_at IS NULL",
+            )
+            .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query checkouts.", true))?;
+        let rows = stmt
+            .query_map([ws_id], |row| row.get::<_, String>(0))
+            .map_err(|_| {
+                IpcError::new(IpcErrorCode::Internal, "Failed to query checkouts.", true)
+            })?;
+        for r in rows.flatten() {
+            ids.push(r);
+        }
+    }
+    Ok(ids)
+}
+
+fn build_target_registry(catalog: &Catalog) -> Result<TargetRegistry, IpcError> {
+    let mut registry = TargetRegistry::default();
+    let mut stmt = catalog
+        .connection()
+        .prepare(
+            "SELECT li.id, r.display_path, li.display_path, li.trust
+             FROM local_item li
+             JOIN root r ON r.id = li.root_id
+             WHERE r.enabled = 1 AND li.detached_at IS NULL",
+        )
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to load targets.", true))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to load targets.", true))?;
+
+    for row in rows.flatten() {
+        let trust = parse_trust(&row.3);
+        registry.register(RegisteredTarget {
+            id: row.0,
+            root_canonical: PathBuf::from(row.1),
+            checkout_path: PathBuf::from(row.2),
+            trust,
+        });
+    }
+    Ok(registry)
+}
+
+fn refresh_single_item(
+    catalog: &mut Catalog,
+    registry: &TargetRegistry,
+    item_id: &str,
+    generation: i64,
+) {
+    let now = format!(
+        "epoch:{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    );
+    let start = std::time::Instant::now();
+    match inspect_checkout_status(registry, item_id, &CancelToken::new()) {
+        Ok(status) => {
+            let (last_commit_author, last_commit_subject, last_commit_epoch) = if !status.unborn {
+                let cfg = RunConfig {
+                    timeout: OperationClass::Status.default_timeout(),
+                    ..RunConfig::default()
+                };
+                match run_git_operation(
+                    registry,
+                    item_id,
+                    &GitOperation::LogRecent { max_count: 1 },
+                    &cfg,
+                    &CancelToken::new(),
+                ) {
+                    Ok(out) if out.exit_code == Some(0) => parse_log_bytes(&out.stdout)
+                        .into_iter()
+                        .next()
+                        .map(|c| (Some(c.author), Some(c.subject), Some(c.committer_epoch)))
+                        .unwrap_or((None, None, None)),
+                    _ => (None, None, None),
+                }
+            } else {
+                (None, None, None)
+            };
+
+            let envelope = PersistedObservation {
+                status,
+                last_commit_author,
+                last_commit_subject,
+                last_commit_epoch,
+            };
+            if let Ok(json) = serde_json::to_string(&envelope) {
+                let elapsed = start.elapsed().as_millis() as i64;
+                let _ = catalog
+                    .upsert_observation_success(item_id, 2, generation, &now, elapsed, &json);
+            }
+        }
+        Err(err) => {
+            let ipc = err.to_ipc_error();
+            let _ = catalog.record_observation_error(
+                item_id,
+                &now,
+                &format!("{:?}", ipc.code).to_lowercase(),
+                &ipc.safe_message,
+            );
+        }
+    }
+}
+
+fn parse_kind(raw: &str) -> LocalItemKind {
+    match raw {
+        "checkout" => LocalItemKind::Checkout,
+        "bare_repo" => LocalItemKind::BareRepo,
+        _ => LocalItemKind::PlainFolder,
+    }
+}
+
+fn parse_trust(raw: &str) -> TrustState {
+    match raw {
+        "trusted" => TrustState::Trusted,
+        "quarantined" => TrustState::Quarantined,
+        _ => TrustState::Untrusted,
+    }
+}
+
+fn parse_provider(raw: &str) -> ProviderKind {
+    match raw {
+        "github" => ProviderKind::Github,
+        "gitlab" => ProviderKind::Gitlab,
+        _ => ProviderKind::Other,
+    }
+}
+
+fn is_needs_attention(status: Option<&CheckoutStatus>, last_error: Option<&str>) -> bool {
+    if last_error.is_some() {
+        return true;
+    }
+    let Some(s) = status else {
+        return false;
+    };
+    s.conflicts > 0
+        || s.staged > 0
+        || s.unstaged > 0
+        || s.untracked_entries > 0
+        || s.ahead.unwrap_or(0) > 0
+        || s.behind.unwrap_or(0) > 0
+        || !s.complete
+}
+
+fn parse_observation_json(
+    raw: Option<&str>,
+) -> (
+    Option<CheckoutStatus>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+) {
+    let Some(json) = raw else {
+        return (None, None, None, None);
+    };
+    if let Ok(env) = serde_json::from_str::<PersistedObservation>(json) {
+        return (
+            Some(env.status),
+            env.last_commit_author,
+            env.last_commit_subject,
+            env.last_commit_epoch,
+        );
+    }
+    if let Ok(legacy) = serde_json::from_str::<CheckoutStatus>(json) {
+        return (Some(legacy), None, None, None);
+    }
+    (None, None, None, None)
+}
+
+fn build_snapshot(catalog: &Catalog, active_ws_id: &str) -> Result<DashboardSnapshot, IpcError> {
+    let conn = catalog.connection();
+
+    let mut ws_stmt = conn
+        .prepare(
+            "SELECT w.id, w.label, w.identity_ref,
+                    (SELECT COUNT(*) FROM root r WHERE r.workspace_id = w.id AND r.enabled = 1)
+             FROM workspace w
+             ORDER BY w.created_at ASC",
+        )
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query workspaces.", true))?;
+    let workspaces = ws_stmt
+        .query_map([], |row| {
+            Ok(WorkspaceSummary {
+                id: row.get(0)?,
+                label: row.get(1)?,
+                identity_ref: row.get(2)?,
+                root_count: row.get::<_, i64>(3)?.max(0) as u32,
+            })
+        })
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query workspaces.", true))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to read workspaces.", true))?;
+
+    let mut acc_stmt = conn
+        .prepare(
+            "SELECT id, provider, instance_key, label, last_success_at FROM account ORDER BY label ASC",
+        )
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query accounts.", true))?;
+    let accounts = acc_stmt
+        .query_map([], |row| {
+            Ok(ProviderAccountSummary {
+                id: row.get(0)?,
+                provider: parse_provider(&row.get::<_, String>(1)?),
+                instance_key: row.get(2)?,
+                label: row.get(3)?,
+                last_success_at: row.get(4)?,
+            })
+        })
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query accounts.", true))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to read accounts.", true))?;
+
+    let mut root_stmt = conn
+        .prepare(
+            "SELECT r.id, r.display_path, r.depth,
+                    (SELECT COUNT(*) FROM local_item li WHERE li.root_id = r.id AND li.detached_at IS NULL)
+             FROM root r
+             WHERE r.workspace_id = ?1 AND r.enabled = 1
+             ORDER BY r.display_path ASC",
+        )
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query roots.", true))?;
+    let roots = root_stmt
+        .query_map([active_ws_id], |row| {
+            Ok(RootSummary {
+                id: row.get(0)?,
+                display_path: row.get(1)?,
+                depth: row.get::<_, i64>(2)?.max(0) as u32,
+                item_count: row.get::<_, i64>(3)?.max(0) as u32,
+            })
+        })
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query roots.", true))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to read roots.", true))?;
+
+    let mut row_stmt = conn
+        .prepare(
+            "SELECT li.id, li.root_id, li.display_path, li.kind, li.trust,
+                    o.status_json, o.scanned_at, o.last_error_message,
+                    a.note, COALESCE(a.pinned, 0)
+             FROM local_item li
+             JOIN root r ON r.id = li.root_id
+             LEFT JOIN observation o ON o.local_item_id = li.id
+             LEFT JOIN annotation a ON a.target_kind = 'local_item' AND a.target_id = li.id
+             WHERE r.workspace_id = ?1 AND r.enabled = 1 AND li.detached_at IS NULL
+             ORDER BY li.display_path ASC",
+        )
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query inventory.", true))?;
+
+    let mut rows = Vec::new();
+    let mut total_checkouts = 0u32;
+    let mut needs_attention_count = 0u32;
+    let mut plain_folders_count = 0u32;
+
+    let mapped = row_stmt
+        .query_map([active_ws_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, i64>(9)? != 0,
+            ))
+        })
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query inventory.", true))?;
+
+    for item in mapped.flatten() {
+        let kind = parse_kind(&item.3);
+        let trust = parse_trust(&item.4);
+        let (status, last_commit_author, last_commit_subject, last_commit_epoch) =
+            parse_observation_json(item.5.as_deref());
+        let name = Path::new(&item.2)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| item.2.clone());
+        let needs_attention = is_needs_attention(status.as_ref(), item.7.as_deref());
+
+        if kind == LocalItemKind::Checkout {
+            total_checkouts += 1;
+        } else if kind == LocalItemKind::PlainFolder {
+            plain_folders_count += 1;
+        }
+        if needs_attention {
+            needs_attention_count += 1;
+        }
+
+        let dir_path = Path::new(&item.2);
+        let meta = inspect_project_metadata(dir_path, last_commit_epoch);
+        let remote_web_url = extract_origin_web_url(dir_path);
+
+        rows.push(InventoryRow {
+            id: item.0,
+            root_id: item.1,
+            name,
+            display_path: item.2,
+            kind,
+            trust,
+            status,
+            last_commit_author,
+            last_commit_subject,
+            last_commit_epoch,
+            remote_web_url,
+            scanned_at: item.6,
+            last_error: item.7,
+            needs_attention,
+            note: item.8,
+            pinned: item.9,
+            version: meta.version,
+            description: meta.description,
+            category: meta.category,
+            project_type: meta.project_type,
+            lifecycle: meta.lifecycle,
+            cadence: meta.cadence,
+        });
+    }
+
+    Ok(DashboardSnapshot {
+        active_workspace_id: active_ws_id.to_string(),
+        workspaces,
+        accounts,
+        roots,
+        rows,
+        total_checkouts,
+        needs_attention_count,
+        plain_folders_count,
+    })
+}
+
+fn verify_provider_token(
+    kind: ProviderKind,
+    base_url: &str,
+    token: &str,
+) -> Result<String, IpcError> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let (endpoint, auth_header, login_field) = match kind {
+        ProviderKind::Github => {
+            let api_base = if base_url.eq_ignore_ascii_case("https://github.com") {
+                "https://api.github.com".to_string()
+            } else {
+                base_url.to_string()
+            };
+            (
+                format!("{api_base}/user"),
+                format!("Authorization: Bearer {token}"),
+                "login",
+            )
+        }
+        ProviderKind::Gitlab => {
+            let endpoint = if base_url.ends_with("/api/v4") {
+                format!("{base_url}/user")
+            } else {
+                format!("{base_url}/api/v4/user")
+            };
+            (endpoint, format!("PRIVATE-TOKEN: {token}"), "username")
+        }
+        ProviderKind::Other => {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Unsupported provider type.",
+                false,
+            ));
+        }
+    };
+
+    let mut cmd = Command::new("curl.exe");
+    cmd.args(["-sS", "-m", "12", "-w", "\n%{http_code}", "--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+
+    let mut child = cmd.spawn().map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::Unavailable,
+            "Could not launch curl.exe to verify provider credentials.",
+            true,
+        )
+    })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let escaped_header = auth_header.replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped_url = endpoint.replace('\\', "\\\\").replace('"', "\\\"");
+        let cfg = format!(
+            "url = \"{escaped_url}\"\nheader = \"{escaped_header}\"\nheader = \"User-Agent: SpiderGit/0.1\"\nheader = \"Accept: application/vnd.github+json\"\n"
+        );
+        let _ = stdin.write_all(cfg.as_bytes());
+    }
+
+    let output = child.wait_with_output().map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::Unavailable,
+            "Failed while waiting for provider authentication response.",
+            true,
+        )
+    })?;
+
+    if !output.status.success() {
+        return Err(IpcError::new(
+            IpcErrorCode::Unavailable,
+            "Could not reach provider host. Check your internet connection and HTTPS URL.",
+            true,
+        ));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (body, code_str) = match stdout.rsplit_once('\n') {
+        Some((b, c)) => (b.trim(), c.trim()),
+        None => ("", stdout.trim()),
+    };
+    let status: u16 = code_str.parse().unwrap_or(0);
+
+    if status == 401 || status == 403 {
+        return Err(IpcError::new(
+            IpcErrorCode::Authentication,
+            "Authentication failed: invalid, expired, or insufficient-scope token.",
+            false,
+        ));
+    }
+    if !(200..300).contains(&status) {
+        return Err(IpcError::new(
+            IpcErrorCode::Unavailable,
+            format!("Provider returned HTTP {status} during authentication."),
+            true,
+        ));
+    }
+
+    let parsed: serde_json::Value = serde_json::from_str(body).map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::Corrupt,
+            "Provider returned an unexpected response while verifying account.",
+            true,
+        )
+    })?;
+
+    let login = parsed
+        .get(login_field)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            IpcError::new(
+                IpcErrorCode::Authentication,
+                "Could not verify account username from provider response.",
+                false,
+            )
+        })?;
+
+    Ok(login.to_string())
+}
+
+fn credentials_dir() -> PathBuf {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local_app_data)
+            .join("SpiderGit")
+            .join("credentials");
+    }
+    std::env::temp_dir().join("SpiderGit").join("credentials")
+}
+
+fn store_protected_token(account_id: &str, token: &str) -> Result<(), IpcError> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let dir = credentials_dir();
+    std::fs::create_dir_all(&dir).map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::Internal,
+            "Could not initialize local credential storage.",
+            true,
+        )
+    })?;
+    let target = dir.join(format!("{account_id}.cred"));
+
+    // Encrypt via Windows DPAPI (current user scope) with token passed on stdin
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$t = [Console]::In.ReadToEnd().Trim(); if (-not $t) { exit 1 }; $s = ConvertTo-SecureString $t -AsPlainText -Force; ConvertFrom-SecureString $s",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let mut child = cmd.spawn().map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::Internal,
+            "Could not protect token using Windows DPAPI.",
+            true,
+        )
+    })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(token.as_bytes());
+    }
+    let output = child.wait_with_output().map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::Internal,
+            "Failed while encrypting provider token.",
+            true,
+        )
+    })?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return Err(IpcError::new(
+            IpcErrorCode::Internal,
+            "Failed to encrypt provider token with Windows DPAPI.",
+            true,
+        ));
+    }
+
+    std::fs::write(&target, &output.stdout).map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::Internal,
+            "Could not write encrypted provider credential.",
+            true,
+        )
+    })
+}
+
+fn delete_protected_token(account_id: &str) -> Result<(), std::io::Error> {
+    let target = credentials_dir().join(format!("{account_id}.cred"));
+    if target.exists() {
+        std::fs::remove_file(target)?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct ProjectMeta {
+    version: Option<String>,
+    description: Option<String>,
+    category: Option<String>,
+    project_type: Option<String>,
+    lifecycle: Option<String>,
+    cadence: Option<String>,
+}
+
+fn read_capped_text(path: &Path, max_bytes: usize) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = String::new();
+    file.take(max_bytes as u64).read_to_string(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn extract_origin_web_url(dir: &Path) -> Option<String> {
+    let config = read_capped_text(&dir.join(".git").join("config"), 16_384)?;
+    let mut in_origin = false;
+    for line in config.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_origin = trimmed.eq_ignore_ascii_case("[remote \"origin\"]");
+            continue;
+        }
+        if in_origin
+            && let Some(rest) = trimmed.strip_prefix("url")
+            && let Some(raw) = rest.trim_start().strip_prefix('=')
+        {
+            return normalize_remote_to_https(raw.trim());
+        }
+    }
+    None
+}
+
+fn normalize_remote_to_https(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.contains(' ') {
+        return None;
+    }
+    if let Some(after_at) = raw.strip_prefix("git@")
+        && let Some((host, path)) = after_at.split_once(':')
+    {
+        let clean_path = path.trim_end_matches(".git").trim_start_matches('/');
+        if !host.is_empty() && !clean_path.is_empty() {
+            return Some(format!("https://{host}/{clean_path}"));
+        }
+    }
+    if let Some(rest) = raw.strip_prefix("https://") {
+        let host_and_path = match rest.find('@') {
+            Some(at_idx) => match rest.find('/') {
+                Some(slash_idx) if at_idx < slash_idx => &rest[at_idx + 1..],
+                _ => rest,
+            },
+            None => rest,
+        };
+        let clean = host_and_path.trim_end_matches(".git").trim_end_matches('/');
+        if !clean.is_empty() {
+            return Some(format!("https://{clean}"));
+        }
+    }
+    None
+}
+
+fn clean_desc(raw: &str) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for ch in trimmed.chars().take(130) {
+        out.push(ch);
+    }
+    if trimmed.chars().count() > 130 {
+        out.push('…');
+    }
+    Some(out)
+}
+
+fn parse_toml_field(content: &str, key: &str) -> Option<String> {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(key) {
+            let rest = rest.trim_start();
+            if let Some(after_eq) = rest.strip_prefix('=') {
+                let val = after_eq.trim().trim_matches('"').trim_matches('\'').trim();
+                if !val.is_empty() && !val.starts_with('{') {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_readme_summary(content: &str) -> Option<String> {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('!')
+            || trimmed.starts_with('[')
+            || trimmed.starts_with('<')
+            || trimmed.starts_with("```")
+            || trimmed.starts_with("---")
+        {
+            continue;
+        }
+        return clean_desc(trimmed);
+    }
+    None
+}
+
+fn inspect_project_metadata(dir: &Path, last_commit_epoch: Option<i64>) -> ProjectMeta {
+    let mut meta = ProjectMeta::default();
+    if !dir.is_dir() {
+        return meta;
+    }
+
+    // 1. package.json (Web / JS / TS)
+    if let Some(raw) = read_capped_text(&dir.join("package.json"), 16_384)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        meta.version = val
+            .get("version")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        meta.description = val
+            .get("description")
+            .and_then(|v| v.as_str())
+            .and_then(clean_desc);
+        meta.category = Some("Web".to_string());
+        let deps = val.get("dependencies").and_then(|d| d.as_object());
+        let dev_deps = val.get("devDependencies").and_then(|d| d.as_object());
+        let has_dep = |k: &str| {
+            deps.is_some_and(|m| m.contains_key(k)) || dev_deps.is_some_and(|m| m.contains_key(k))
+        };
+        meta.project_type = Some(
+            if has_dep("next") {
+                "next-app"
+            } else if has_dep("@tauri-apps/api") || has_dep("@tauri-apps/cli") {
+                "desktop-app"
+            } else if has_dep("react") || has_dep("vue") || has_dep("svelte") || has_dep("vite") {
+                "web-app"
+            } else if val.get("bin").is_some() {
+                "cli"
+            } else if has_dep("express") || has_dep("fastify") || has_dep("hono") {
+                "api"
+            } else {
+                "library"
+            }
+            .to_string(),
+        );
+    }
+
+    // 2. Cargo.toml (Rust)
+    if meta.category.is_none()
+        && let Some(raw) = read_capped_text(&dir.join("Cargo.toml"), 16_384)
+    {
+        meta.version = parse_toml_field(&raw, "version");
+        meta.description = parse_toml_field(&raw, "description").and_then(|s| clean_desc(&s));
+        meta.category = Some("Rust".to_string());
+        meta.project_type = Some(
+            if raw.contains("[workspace]") {
+                "workspace"
+            } else if dir.join("src").join("main.rs").exists() {
+                "cli"
+            } else {
+                "library"
+            }
+            .to_string(),
+        );
+    }
+
+    // 3. pyproject.toml / requirements.txt (Python)
+    if meta.category.is_none() {
+        if let Some(raw) = read_capped_text(&dir.join("pyproject.toml"), 16_384) {
+            meta.version = parse_toml_field(&raw, "version");
+            meta.description = parse_toml_field(&raw, "description").and_then(|s| clean_desc(&s));
+            meta.category = Some("Python".to_string());
+            meta.project_type = Some("python-app".to_string());
+        } else if dir.join("requirements.txt").exists() {
+            meta.category = Some("Python".to_string());
+            meta.project_type = Some("python-app".to_string());
+        }
+    }
+
+    // 4. pubspec.yaml (Flutter / Dart)
+    if meta.category.is_none()
+        && let Some(raw) = read_capped_text(&dir.join("pubspec.yaml"), 8_192)
+    {
+        for line in raw.lines() {
+            let t = line.trim();
+            if let Some(v) = t.strip_prefix("version:") {
+                let cleaned = v.trim().split('+').next().unwrap_or("").trim();
+                if !cleaned.is_empty() {
+                    meta.version = Some(cleaned.to_string());
+                }
+            } else if let Some(d) = t.strip_prefix("description:") {
+                meta.description = clean_desc(d.trim().trim_matches('"').trim_matches('\''));
+            }
+        }
+        meta.category = Some("Mobile".to_string());
+        meta.project_type = Some("flutter-app".to_string());
+    }
+
+    // 5. go.mod (Go)
+    if meta.category.is_none() && dir.join("go.mod").exists() {
+        meta.category = Some("Go".to_string());
+        meta.project_type = Some("go-service".to_string());
+    }
+
+    // 6. Infrastructure / Docker / Terraform / Docs fallback
+    if meta.category.is_none() {
+        if dir.join("Dockerfile").exists() || dir.join("docker-compose.yml").exists() {
+            meta.category = Some("Infrastructure".to_string());
+            meta.project_type = Some("docker".to_string());
+        } else if dir.join("index.html").exists() {
+            meta.category = Some("Web".to_string());
+            meta.project_type = Some("static-site".to_string());
+        } else if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten().take(24) {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if name.ends_with(".csproj") || name.ends_with(".sln") {
+                    meta.category = Some(".NET".to_string());
+                    meta.project_type = Some("dotnet-app".to_string());
+                    break;
+                } else if name.ends_with(".ps1") {
+                    meta.category = Some("Utilities".to_string());
+                    meta.project_type = Some("powershell-script".to_string());
+                    break;
+                } else if name.ends_with(".tf") {
+                    meta.category = Some("Infrastructure".to_string());
+                    meta.project_type = Some("terraform".to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    // 7. README.md description fallback
+    if meta.description.is_none() {
+        for readme in ["README.md", "readme.md", "Readme.md"] {
+            if let Some(raw) = read_capped_text(&dir.join(readme), 4_096)
+                && let Some(summary) = parse_readme_summary(&raw)
+            {
+                meta.description = Some(summary);
+                break;
+            }
+        }
+    }
+
+    // 8. Lifecycle & Update Cadence derived from version + last commit recency
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if let Some(commit_ts) = last_commit_epoch
+        && commit_ts > 0
+        && now_epoch >= commit_ts
+    {
+        let age_days = (now_epoch - commit_ts) / 86_400;
+        meta.cadence = Some(
+            if age_days <= 2 {
+                "daily"
+            } else if age_days <= 14 {
+                "weekly"
+            } else {
+                "monthly"
+            }
+            .to_string(),
+        );
+        let is_pre_one = meta.version.as_deref().is_some_and(|v| v.starts_with("0."));
+        meta.lifecycle = Some(
+            if is_pre_one {
+                "experimental"
+            } else if age_days <= 30 {
+                "active"
+            } else {
+                "maintenance"
+            }
+            .to_string(),
+        );
+    } else if meta.version.as_deref().is_some_and(|v| v.starts_with("0.")) {
+        meta.lifecycle = Some("experimental".to_string());
+    }
+
+    meta
+}

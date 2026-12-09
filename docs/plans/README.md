@@ -1,0 +1,35 @@
+# SpiderGit implementation board
+
+Use this file to choose one ready item. Open its linked plan and the referenced design notes. The numbers are stable identifiers. Dependencies determine the execution order. All boxes start open.
+
+| Done | ID and checklist | Requires | Observable result |
+|---|---|---|---|
+| ☑ | [01 · Foundation](01-foundation.md) | None | Launch a Windows desktop shell and demonstrate a typed round trip. |
+| ☑ | [02 · Storage and identity](02-storage.md) | [01](01-foundation.md) | Keep organization data independent of disposable Git and provider caches. |
+| ☑ | [03 · Git process boundary](03-runner.md) | [01](01-foundation.md) | Run typed operations on trusted targets with cancellation and bounded output. |
+| ☑ | [04 · Discovery](04-discovery.md) | [02](02-storage.md) · [03](03-runner.md) | Find projects without crawling dependencies or modifying unknown folders. |
+| ☑ | [05 · Status and history](05-status.md) | [03](03-runner.md) · [04](04-discovery.md) | Produce trustworthy, comparable status records for each checkout. |
+| ☑ | [06 · Local dashboard](06-dashboard.md) | [02](02-storage.md) · [05](05-status.md) | Replace opening dozens of terminals with one searchable, keyboard-friendly list. |
+| ☑ | [07 · Workspaces and collections](07-organization.md) | [06](06-dashboard.md) | Organize multiple repositories under one product while keeping work and personal identities separate. |
+| ☑ | [08 · Provider framework](08-providers.md) | [02](02-storage.md) · [06](06-dashboard.md) | Connect multiple accounts through a stable capability contract. |
+| ☑ | [09 · GitHub adapter](09-github.md) | [08](08-providers.md) | Catalog user, collaborator and organization repositories with explicit visibility. |
+| ☑ | [10 · GitLab adapter](10-gitlab.md) | [08](08-providers.md) | Support GitLab.com and explicitly configured self-managed hosts with nested namespaces. |
+| ☑ | [11 · Reconciliation](11-matching.md) | [07](07-organization.md) · [09](09-github.md) · [10](10-gitlab.md) | Show where each repository lives without merging unrelated work. |
+| ☑ | [12 · Operation journal and sync](12-actions.md) | [07](07-organization.md) | Make every external action traceable and prevent silent merges. |
+| ☑ | [13 · Clone and recovery](13-clone.md) | [11](11-matching.md) · [12](12-actions.md) | Bring remote-only projects onto disk without overwriting existing work. |
+| ☑ | [14 · Commit and push](14-writes.md) | [12](12-actions.md) | Review exactly what will be committed and sent, including earlier unpushed commits. |
+| ☑ | [15 · Folder onboarding and private publication](15-publish.md) | [13](13-clone.md) · [14](14-writes.md) | Convert a selected plain folder into a reviewed private repository on either provider. |
+| ☑ | [16 · Bulk operations](16-batch.md) | [13](13-clone.md) · [15](15-publish.md) | Apply a reviewed operation to a frozen set of repositories with partial recovery. |
+| ☑ | [17 · Read-only MCP](17-mcp.md) | [06](06-dashboard.md) · [11](11-matching.md) | Let Claude Code query approved projects with the desktop closed. |
+| ☑ | [18 · Search and reports](18-insights.md) | [07](07-organization.md) · [12](12-actions.md) | Find code across selected local copies and explain project activity. |
+| ☑ | [19 · Release and updates](19-release.md) | [16](16-batch.md) · [17](17-mcp.md) · [18](18-insights.md) | Install, upgrade and recover a Windows build with reproducible evidence. |
+
+## Working builds
+
+- [x] **Local inventory** 01–06. Inspect real repositories without network access.
+- [x] **Organized portfolio** 07–11. Connect providers, reconcile and organize copies. Plans 09 and 10 share the contract in 08.
+- [x] **Controlled changes** 12–16. Plan 12 can start after 07. Plan 14 can proceed independently of the provider adapters.
+- [x] **Agent and reporting** 17–18. MCP can start after reconciliation. Reports need local history and sync evidence.
+- [x] **Distribution** 19. Verify the complete upgrade and recovery path.
+
+Each working build gets a local install smoke test and evidence record. Tagging, signing with production keys and publishing require an explicit release decision.

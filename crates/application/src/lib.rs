@@ -1,0 +1,18 @@
+pub mod dashboard;
+pub mod discovery;
+pub mod health;
+pub mod readonly;
+pub mod report;
+pub mod scheduler;
+#[cfg(feature = "writes")]
+pub mod writes;
+
+pub use dashboard::LocalInventoryService;
+pub use discovery::{
+    DiscoveryServiceError, detach_root, register_root_checked, scan_and_persist_root,
+};
+pub use health::collect_health;
+pub use scheduler::{
+    DEFAULT_ACTION_SLOTS, DEFAULT_CLONE_SLOTS, DEFAULT_SCAN_SLOTS, GenerationGuard, JobEvent,
+    JobEventKind, OperationScheduler, new_shared_scheduler,
+};

@@ -1,0 +1,19 @@
+[package]
+name = "spidergit-mcp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "spidergit-mcp"
+path = "src/main.rs"
+
+[dependencies]
+rmcp = { version = "3.12", features = ["server", "transport-io"] }
+schemars = "1"
+serde.workspace = true
+serde_json.workspace = true
+# Compile-time read-only isolation: no `writes` or `providers` features enabled.
+spidergit-application = { workspace = true, default-features = false }
+spidergit-domain.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }

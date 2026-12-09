@@ -1,0 +1,38 @@
+{
+  "name": "spidergit",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @spidergit/desktop tauri dev",
+    "verify:plan": "node scripts/verify-plan.mjs",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "pnpm lint:eslint && pnpm lint:format",
+    "lint:eslint": "eslint .",
+    "lint:format": "prettier --check .",
+    "check:staged": "node scripts/check-staged.mjs",
+    "format": "prettier --write .",
+    "test": "vitest run",
+    "test:integration": "node scripts/run-integration-tests.mjs",
+    "desktop:build": "pnpm --filter @spidergit/desktop tauri build"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.4",
+    "@testing-library/jest-dom": "6.9.1",
+    "@testing-library/react": "16.3.2",
+    "@types/node": "24.10.1",
+    "eslint": "9.39.4",
+    "eslint-plugin-react-hooks": "7.0.1",
+    "globals": "17.4.0",
+    "jsdom": "28.1.0",
+    "prettier": "3.8.1",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.57.0",
+    "vitest": "4.1.2"
+  }
+}

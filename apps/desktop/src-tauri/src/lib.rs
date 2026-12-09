@@ -1,0 +1,62 @@
+pub mod commands;
+
+use spidergit_application::LocalInventoryService;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::Manager;
+
+fn default_catalog_path() -> PathBuf {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local_app_data)
+            .join("SpiderGit")
+            .join("catalog.sqlite");
+    }
+    std::env::temp_dir()
+        .join("SpiderGit")
+        .join("catalog.sqlite")
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let scheduler = spidergit_application::new_shared_scheduler();
+    let inventory = Arc::new(
+        LocalInventoryService::open(&default_catalog_path())
+            .expect("failed to initialize SpiderGit catalog"),
+    );
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .manage(scheduler)
+        .manage(inventory)
+        .invoke_handler(tauri::generate_handler![
+            commands::health::health,
+            commands::git::cancel_job,
+            commands::dashboard::get_dashboard_snapshot,
+            commands::dashboard::create_workspace,
+            commands::dashboard::switch_workspace,
+            commands::dashboard::connect_provider_account,
+            commands::dashboard::disconnect_provider_account,
+            commands::dashboard::save_item_annotation,
+            commands::dashboard::register_and_scan_root,
+            commands::dashboard::detach_root,
+            commands::dashboard::trust_item_and_scan,
+            commands::dashboard::trust_root_and_scan,
+            commands::dashboard::refresh_all_checkouts,
+            commands::dashboard::fetch_item,
+            commands::dashboard::fetch_all_checkouts,
+            commands::dashboard::stage_and_commit,
+            commands::dashboard::pull_fast_forward,
+            commands::dashboard::push_current_branch,
+            commands::dashboard::get_checkout_detail,
+            commands::dashboard::open_in_launcher
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running SpiderGit desktop application");
+}

@@ -1,0 +1,16 @@
+[package]
+name = "spidergit-domain"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+ts-bindings = ["dep:ts-rs"]
+
+[dependencies]
+serde.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

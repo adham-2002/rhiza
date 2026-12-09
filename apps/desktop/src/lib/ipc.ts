@@ -1,0 +1,275 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import type { CheckoutDetail } from "./bindings/CheckoutDetail";
+import type { DashboardSnapshot } from "./bindings/DashboardSnapshot";
+import type { HealthResponse } from "./bindings/HealthResponse";
+import type { IpcError } from "./bindings/IpcError";
+import type { IpcErrorCode } from "./bindings/IpcErrorCode";
+
+export type { CheckoutDetail } from "./bindings/CheckoutDetail";
+export type { CheckoutStatus } from "./bindings/CheckoutStatus";
+export type { CommitSummary } from "./bindings/CommitSummary";
+export type { DashboardSnapshot } from "./bindings/DashboardSnapshot";
+export type { GitToolStatus } from "./bindings/GitToolStatus";
+export type { HealthResponse } from "./bindings/HealthResponse";
+export type { InventoryRow } from "./bindings/InventoryRow";
+export type { IpcError } from "./bindings/IpcError";
+export type { IpcErrorCode } from "./bindings/IpcErrorCode";
+export type { ProviderAccountSummary } from "./bindings/ProviderAccountSummary";
+export type { ProviderKind } from "./bindings/ProviderKind";
+export type { RemoteEntry } from "./bindings/RemoteEntry";
+export type { RootSummary } from "./bindings/RootSummary";
+export type { StatusFileEntry } from "./bindings/StatusFileEntry";
+export type { WorkspaceSummary } from "./bindings/WorkspaceSummary";
+
+export const HEALTH_SCHEMA_VERSION = 1 as const;
+
+export type RawInvoker = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+const VALID_ERROR_CODES: ReadonlySet<string> = new Set<IpcErrorCode>([
+  "denied",
+  "missing",
+  "corrupt",
+  "unavailable",
+  "timeout",
+  "cancelled",
+  "invalid_input",
+  "authentication",
+  "rate_limit",
+  "stale_review",
+  "internal",
+]);
+
+export class SpiderGitIpcError extends Error {
+  readonly ipcError: IpcError;
+
+  constructor(ipcError: IpcError) {
+    super(ipcError.safeMessage);
+    this.name = "SpiderGitIpcError";
+    this.ipcError = ipcError;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+function sanitizeSafeMessage(raw: string): string {
+  const firstLine = raw.split(/\r?\n/, 1)[0] ?? "";
+  if (/[A-Za-z]:\\|\/Users\/|\/home\/|\\\\/.test(firstLine)) {
+    return "An unexpected native error occurred.";
+  }
+  const trimmed = firstLine.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, 240) : "An unexpected native error occurred.";
+}
+
+export function normalizeIpcError(input: unknown): IpcError {
+  if (input instanceof SpiderGitIpcError) {
+    return input.ipcError;
+  }
+
+  if (isRecord(input)) {
+    const code =
+      typeof input.code === "string" && VALID_ERROR_CODES.has(input.code)
+        ? (input.code as IpcErrorCode)
+        : "internal";
+    const safeMessage = isNonEmptyString(input.safeMessage)
+      ? sanitizeSafeMessage(input.safeMessage)
+      : "An unexpected native error occurred.";
+    const retryable = typeof input.retryable === "boolean" ? input.retryable : false;
+    const diagnosticId = isNonEmptyString(input.diagnosticId) ? input.diagnosticId : undefined;
+
+    return diagnosticId !== undefined
+      ? { code, safeMessage, retryable, diagnosticId }
+      : { code, safeMessage, retryable };
+  }
+
+  return {
+    code: "internal",
+    safeMessage: "Unable to communicate with the native desktop service.",
+    retryable: true,
+  };
+}
+
+function assertValidHealthResponse(payload: unknown): HealthResponse {
+  if (
+    !isRecord(payload) ||
+    payload.schemaVersion !== HEALTH_SCHEMA_VERSION ||
+    !isNonEmptyString(payload.appVersion) ||
+    !isNonEmptyString(payload.platform) ||
+    !isNonEmptyString(payload.checkedAt) ||
+    !isRecord(payload.git)
+  ) {
+    throw new SpiderGitIpcError({
+      code: "corrupt",
+      safeMessage: "Received an incompatible health payload from the native host.",
+      retryable: true,
+    });
+  }
+
+  const git = payload.git;
+  if (
+    typeof git.available !== "boolean" ||
+    !isNullableString(git.version) ||
+    !isNullableString(git.diagnostic) ||
+    (git.available && !isNonEmptyString(git.version)) ||
+    (!git.available && !isNonEmptyString(git.diagnostic))
+  ) {
+    throw new SpiderGitIpcError({
+      code: "corrupt",
+      safeMessage: "Received an invalid Git diagnostic payload from the native host.",
+      retryable: true,
+    });
+  }
+
+  return {
+    schemaVersion: payload.schemaVersion,
+    appVersion: payload.appVersion,
+    platform: payload.platform,
+    git: {
+      available: git.available,
+      version: git.version,
+      diagnostic: git.diagnostic,
+    },
+    checkedAt: payload.checkedAt,
+  };
+}
+
+async function defaultInvoke(command: string, args?: Record<string, unknown>): Promise<unknown> {
+  return invoke(command, args);
+}
+
+export async function checkHealth(rawInvoke: RawInvoker = defaultInvoke): Promise<HealthResponse> {
+  let payload: unknown;
+  try {
+    payload = await rawInvoke("health");
+  } catch (error) {
+    throw new SpiderGitIpcError(normalizeIpcError(error));
+  }
+
+  return assertValidHealthResponse(payload);
+}
+
+async function invokeTyped<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return (await defaultInvoke(command, args)) as T;
+  } catch (error) {
+    throw new SpiderGitIpcError(normalizeIpcError(error));
+  }
+}
+
+export function getDashboardSnapshot(): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("get_dashboard_snapshot");
+}
+
+export function registerAndScanRoot(path: string, depth: number): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("register_and_scan_root", { path, depth });
+}
+
+export function detachRoot(rootId: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("detach_root", { rootId });
+}
+
+export function trustItemAndScan(itemId: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("trust_item_and_scan", { itemId });
+}
+
+export function trustRootAndScan(rootId: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("trust_root_and_scan", { rootId });
+}
+
+export function refreshAllCheckouts(): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("refresh_all_checkouts");
+}
+
+export function createWorkspace(label: string, identityRef?: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("create_workspace", {
+    label,
+    identityRef: identityRef ?? null,
+  });
+}
+
+export function switchWorkspace(workspaceId: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("switch_workspace", { workspaceId });
+}
+
+export function connectProviderAccount(
+  provider: "github" | "gitlab",
+  instanceUrl: string,
+  label: string,
+  token: string,
+): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("connect_provider_account", {
+    provider,
+    instanceUrl,
+    label,
+    token,
+  });
+}
+
+export function disconnectProviderAccount(accountId: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("disconnect_provider_account", { accountId });
+}
+
+export function saveItemAnnotation(
+  itemId: string,
+  note: string,
+  pinned: boolean,
+): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("save_item_annotation", { itemId, note, pinned });
+}
+
+export function fetchItem(itemId: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("fetch_item", { itemId });
+}
+
+export function fetchAllCheckouts(): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("fetch_all_checkouts");
+}
+
+export function stageAndCommit(
+  itemId: string,
+  paths: string[],
+  message: string,
+): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("stage_and_commit", { itemId, paths, message });
+}
+
+export function pullFastForward(itemId: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("pull_fast_forward", { itemId });
+}
+
+export function pushCurrentBranch(itemId: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("push_current_branch", { itemId });
+}
+
+export function getCheckoutDetail(itemId: string): Promise<CheckoutDetail> {
+  return invokeTyped<CheckoutDetail>("get_checkout_detail", { itemId });
+}
+
+export type LocalLauncher = "vscode" | "terminal" | "explorer" | "remote";
+
+export function openInLauncher(itemId: string, launcher: LocalLauncher): Promise<void> {
+  return invokeTyped<void>("open_in_launcher", { itemId, launcher });
+}
+
+export async function pickFolder(): Promise<string | null> {
+  try {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: "Select Project Root Folder",
+    });
+    return typeof selected === "string" ? selected : null;
+  } catch {
+    return null;
+  }
+}

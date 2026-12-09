@@ -1,0 +1,76 @@
+use crate::{CheckoutStatus, LocalItemKind, ProviderKind, TrustState};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct WorkspaceSummary {
+    pub id: String,
+    pub label: String,
+    pub identity_ref: Option<String>,
+    pub root_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct ProviderAccountSummary {
+    pub id: String,
+    pub provider: ProviderKind,
+    pub instance_key: String,
+    pub label: String,
+    pub last_success_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct RootSummary {
+    pub id: String,
+    pub display_path: String,
+    pub depth: u32,
+    pub item_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct InventoryRow {
+    pub id: String,
+    pub root_id: String,
+    pub name: String,
+    pub display_path: String,
+    pub kind: LocalItemKind,
+    pub trust: TrustState,
+    pub status: Option<CheckoutStatus>,
+    pub last_commit_author: Option<String>,
+    pub last_commit_subject: Option<String>,
+    #[cfg_attr(feature = "ts-bindings", ts(type = "number | null"))]
+    pub last_commit_epoch: Option<i64>,
+    pub remote_web_url: Option<String>,
+    pub scanned_at: Option<String>,
+    pub last_error: Option<String>,
+    pub needs_attention: bool,
+    pub note: Option<String>,
+    pub pinned: bool,
+    pub version: Option<String>,
+    pub description: Option<String>,
+    pub category: Option<String>,
+    pub project_type: Option<String>,
+    pub lifecycle: Option<String>,
+    pub cadence: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct DashboardSnapshot {
+    pub active_workspace_id: String,
+    pub workspaces: Vec<WorkspaceSummary>,
+    pub accounts: Vec<ProviderAccountSummary>,
+    pub roots: Vec<RootSummary>,
+    pub rows: Vec<InventoryRow>,
+    pub total_checkouts: u32,
+    pub needs_attention_count: u32,
+    pub plain_folders_count: u32,
+}

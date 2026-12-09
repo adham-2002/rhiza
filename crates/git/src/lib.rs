@@ -1,0 +1,20 @@
+pub mod clone;
+pub mod detect;
+pub mod discovery;
+pub mod onboard;
+pub mod operation;
+pub mod parsers;
+pub mod runner;
+pub mod search;
+pub mod secrets;
+pub mod status;
+pub mod trust;
+pub mod windows;
+
+pub use detect::{detect_git_with_path, resolve_git_in_path};
+pub use discovery::{ScanOptions, scan_root_bfs};
+pub use operation::{GitOperation, OperationClass, validate_remote_name};
+pub use parsers::{parse_log_bytes, parse_remotes_bytes, parse_status_porcelain_v2_z};
+pub use runner::{CancelToken, RunConfig, RunError, RunOutput, run_git_operation};
+pub use status::{inspect_checkout_detail, inspect_checkout_status};
+pub use trust::{RegisteredTarget, TargetRegistry, TrustError, inspect_git_config_safety};

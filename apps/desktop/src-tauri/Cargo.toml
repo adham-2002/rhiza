@@ -1,0 +1,22 @@
+[package]
+name = "spidergit-desktop"
+version.workspace = true
+description = "SpiderGit Windows-first local project organizer"
+authors.workspace = true
+edition.workspace = true
+
+[lib]
+name = "spidergit_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+serde.workspace = true
+serde_json.workspace = true
+spidergit-domain.workspace = true
+spidergit-application = { workspace = true, features = ["writes", "providers"] }

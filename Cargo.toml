@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/domain",
+  "crates/git",
+  "crates/storage",
+  "crates/providers",
+  "crates/application",
+  "crates/mcp",
+  "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+authors = ["SpiderGit"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+ts-rs = "12"
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
+spidergit-domain = { path = "crates/domain" }
+spidergit-git = { path = "crates/git" }
+spidergit-storage = { path = "crates/storage" }
+spidergit-application = { path = "crates/application" }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
