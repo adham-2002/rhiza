@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { Activity, Cloud, Monitor, RefreshCw } from "lucide-react";
-import type { InventoryRow } from "../../lib/ipc.ts";
+import { Activity, Check, Cloud, Download, Monitor, RefreshCw } from "lucide-react";
+import { getWeeklyActivityReport, type InventoryRow } from "../../lib/ipc.ts";
 
 const CHART_COLORS = [
   "#38bdf8",
@@ -63,6 +63,24 @@ export function ActivityView({
   const [scope, setScope] = useState<"all" | "remote" | "local">("all");
   const [groupFilter, setGroupFilter] = useState<string>("all");
   const [nowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
+  const [reportState, setReportState] = useState<"idle" | "loading" | "copied" | "error">("idle");
+
+  /** Fetches the Rust-computed weekly activity report (plan 18.2 — distinct commit OIDs deduped
+   * across clones, 30-day-inactive flag, versioned, PII-free) and copies it as JSON. This is a
+   * different, backend-verified capability from the dashboard above, which is a UI-level 14-day
+   * visualization computed from already-fetched row snapshots, not a report export. */
+  async function handleExportReport() {
+    setReportState("loading");
+    try {
+      const report = await getWeeklyActivityReport();
+      await navigator.clipboard?.writeText(JSON.stringify(report, null, 2));
+      setReportState("copied");
+    } catch {
+      setReportState("error");
+    } finally {
+      setTimeout(() => setReportState("idle"), 1800);
+    }
+  }
 
   const allGroups = useMemo(() => {
     const set = new Set<string>();
@@ -291,6 +309,29 @@ export function ActivityView({
           >
             <RefreshCw className={`h-3.5 w-3.5 ${busyAction ? "animate-spin" : ""}`} />
             {busyAction ?? "Refresh"}
+          </button>
+
+          <button
+            type="button"
+            disabled={reportState === "loading"}
+            onClick={() => {
+              void handleExportReport();
+            }}
+            title="Export the 7-day weekly activity report (JSON) computed from real commit history"
+            className="sg-pill sg-pill-btn inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition disabled:opacity-60"
+          >
+            {reportState === "copied" ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            {reportState === "loading"
+              ? "Building…"
+              : reportState === "copied"
+                ? "Copied JSON"
+                : reportState === "error"
+                  ? "Failed"
+                  : "Export report"}
           </button>
         </div>
       </div>

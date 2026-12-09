@@ -1,5 +1,6 @@
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+
+pub use spidergit_domain::{RepoActivitySummary, WeeklyActivityReport};
 
 pub const REPORT_SCHEMA_VERSION: u32 = 1;
 pub const INACTIVE_THRESHOLD_SECS: i64 = 30 * 24 * 60 * 60;
@@ -10,27 +11,6 @@ pub struct RepoCommitInput {
     pub repo_label: String,
     pub commit_oid: String,
     pub committer_epoch: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct RepoActivitySummary {
-    pub repo_id: String,
-    pub repo_label: String,
-    pub commits_in_window: u32,
-    pub last_commit_epoch: Option<i64>,
-    pub inactive_over_30_days: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct WeeklyActivityReport {
-    pub schema_version: u32,
-    pub window_start_epoch: i64,
-    pub window_end_epoch: i64,
-    pub timezone_label: String,
-    pub repos: Vec<RepoActivitySummary>,
-    pub incomplete: bool,
 }
 
 /// Computes distinct reachable commit OIDs per logical repository over `[window_start, window_end)`.

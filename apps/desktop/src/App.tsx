@@ -1,5 +1,12 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  QueryClient,
+  QueryClientProvider,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
   Activity,
   ArrowDown,
   ArrowLeftRight,
@@ -283,13 +290,40 @@ const MCP_CONFIG_SNIPPET = JSON.stringify(
   2,
 );
 
-export function App({
+/**
+ * Owns its own `QueryClient` rather than relying on a provider from `main.tsx`, so `App` works
+ * standalone in tests (which render `<App />` directly) and in production identically.
+ */
+export function App(props: AppProps) {
+  const [client] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: { retry: false, refetchOnWindowFocus: true },
+        },
+      }),
+  );
+  return (
+    <QueryClientProvider client={client}>
+      <AppContent {...props} />
+    </QueryClientProvider>
+  );
+}
+
+function AppContent({
   healthLoader = checkHealth,
   snapshotLoader = getDashboardSnapshot,
   detailLoader = getCheckoutDetail,
 }: AppProps) {
+  const queryClient = useQueryClient();
+  const { data: snapshot = EMPTY_SNAPSHOT } = useQuery({
+    queryKey: ["dashboardSnapshot"],
+    queryFn: snapshotLoader,
+  });
+  const mutation = useMutation({
+    mutationFn: (fn: () => Promise<DashboardSnapshot>) => fn(),
+  });
   const [health, setHealth] = useState<HealthState>({ kind: "loading" });
-  const [snapshot, setSnapshot] = useState<DashboardSnapshot>(EMPTY_SNAPSHOT);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<IpcError | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -375,13 +409,13 @@ export function App({
     try {
       const data = await snapshotLoader();
       if (mountedRef.current) {
-        setSnapshot(data);
+        queryClient.setQueryData(["dashboardSnapshot"], data);
         setUpdatedLabel(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
       }
     } catch {
       // Optional in unit tests without Tauri runtime.
     }
-  }, [snapshotLoader]);
+  }, [snapshotLoader, queryClient]);
 
   useEffect(() => {
     if (didInitRef.current) return;
@@ -395,14 +429,8 @@ export function App({
         if (mountedRef.current) setHealth({ kind: "error", error: normalizeIpcError(err) });
       });
 
-    snapshotLoader()
-      .then((data) => {
-        if (mountedRef.current) setSnapshot(data);
-      })
-      .catch(() => {
-        // Non-Tauri unit test environment.
-      });
-  }, [healthLoader, snapshotLoader]);
+    // Initial dashboard snapshot load is owned by the `useQuery` call above.
+  }, [healthLoader]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -622,9 +650,9 @@ export function App({
     setActionError(null);
     setActionNotice(null);
     try {
-      const updated = await fn();
+      const updated = await mutation.mutateAsync(fn);
       if (mountedRef.current) {
-        setSnapshot(updated);
+        queryClient.setQueryData(["dashboardSnapshot"], updated);
         setUpdatedLabel(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
         if (successNotice) {
           setActionNotice(successNotice);

@@ -55,6 +55,7 @@ pub fn run() {
             commands::dashboard::pull_fast_forward,
             commands::dashboard::push_current_branch,
             commands::dashboard::get_checkout_detail,
+            commands::dashboard::get_weekly_activity_report,
             commands::dashboard::open_in_launcher
         ])
         .run(tauri::generate_context!())

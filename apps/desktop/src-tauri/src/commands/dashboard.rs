@@ -1,5 +1,5 @@
 use spidergit_application::{LocalInventoryService, OperationScheduler};
-use spidergit_domain::{CheckoutDetail, DashboardSnapshot, IpcError};
+use spidergit_domain::{CheckoutDetail, DashboardSnapshot, IpcError, WeeklyActivityReport};
 use std::sync::Arc;
 use tauri::State;
 
@@ -160,6 +160,15 @@ pub fn get_checkout_detail(
     item_id: String,
 ) -> Result<CheckoutDetail, IpcError> {
     inventory.get_checkout_detail(&item_id)
+}
+
+#[tauri::command]
+pub fn get_weekly_activity_report(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
+) -> Result<WeeklyActivityReport, IpcError> {
+    let cancel = scheduler.register_job_token("weekly_report");
+    inventory.get_weekly_activity_report(&scheduler, &cancel)
 }
 
 #[tauri::command]

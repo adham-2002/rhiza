@@ -5,6 +5,7 @@ import type { DashboardSnapshot } from "./bindings/DashboardSnapshot";
 import type { HealthResponse } from "./bindings/HealthResponse";
 import type { IpcError } from "./bindings/IpcError";
 import type { IpcErrorCode } from "./bindings/IpcErrorCode";
+import type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
 
 export type { CheckoutDetail } from "./bindings/CheckoutDetail";
 export type { CheckoutStatus } from "./bindings/CheckoutStatus";
@@ -18,8 +19,10 @@ export type { IpcErrorCode } from "./bindings/IpcErrorCode";
 export type { ProviderAccountSummary } from "./bindings/ProviderAccountSummary";
 export type { ProviderKind } from "./bindings/ProviderKind";
 export type { RemoteEntry } from "./bindings/RemoteEntry";
+export type { RepoActivitySummary } from "./bindings/RepoActivitySummary";
 export type { RootSummary } from "./bindings/RootSummary";
 export type { StatusFileEntry } from "./bindings/StatusFileEntry";
+export type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
 export type { WorkspaceSummary } from "./bindings/WorkspaceSummary";
 
 export const HEALTH_SCHEMA_VERSION = 1 as const;
@@ -260,6 +263,13 @@ export function pushCurrentBranch(itemId: string): Promise<DashboardSnapshot> {
 
 export function getCheckoutDetail(itemId: string): Promise<CheckoutDetail> {
   return invokeTyped<CheckoutDetail>("get_checkout_detail", { itemId });
+}
+
+/** Rolling 7-day weekly activity report (distinct commit OIDs deduped across clones, 30-day
+ * inactive flag, versioned, PII-free), computed in Rust from each trusted checkout's real commit
+ * log — not a client-side approximation. */
+export function getWeeklyActivityReport(): Promise<WeeklyActivityReport> {
+  return invokeTyped<WeeklyActivityReport>("get_weekly_activity_report");
 }
 
 export type LocalLauncher = "vscode" | "terminal" | "explorer" | "remote";

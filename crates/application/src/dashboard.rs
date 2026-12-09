@@ -5,7 +5,7 @@ use crate::scheduler::OperationScheduler;
 use spidergit_domain::{
     AnnotationTargetKind, CheckoutDetail, CheckoutStatus, DashboardSnapshot, InventoryRow,
     IpcError, IpcErrorCode, LocalItemKind, ProviderAccountSummary, ProviderKind, RootSummary,
-    TrustState, WorkspaceSummary,
+    TrustState, WeeklyActivityReport, WorkspaceSummary,
 };
 use spidergit_git::operation::GitOperation;
 use spidergit_git::parsers::parse_log_bytes;
@@ -737,6 +737,82 @@ impl LocalInventoryService {
         drop(catalog);
         inspect_checkout_detail(&registry, item_id, 20, &CancelToken::new())
             .map_err(|e| e.to_ipc_error())
+    }
+
+    /// Builds a rolling 7-day weekly activity report (plan 18.2) from each trusted checkout's
+    /// real commit log, via `crate::report::build_weekly_report` — the tested implementation of
+    /// distinct-commit-OID dedup across clones and the 30-day-inactive flag, not a reimplemented
+    /// approximation. A per-item log read failure is skipped (that repository is simply absent
+    /// from the report) and marks the report `incomplete` rather than failing the whole request.
+    pub fn get_weekly_activity_report(
+        &self,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<WeeklyActivityReport, IpcError> {
+        let ws_id = self.current_workspace();
+        let (registry, item_ids) = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            let registry = build_target_registry(&catalog)?;
+            let item_ids = list_trusted_checkout_ids(&catalog, None, Some(&ws_id))?;
+            (registry, item_ids)
+        };
+
+        let now_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let window_start_epoch = now_epoch - 7 * 24 * 60 * 60;
+
+        let cfg = RunConfig {
+            timeout: OperationClass::Status.default_timeout(),
+            ..RunConfig::default()
+        };
+
+        let mut commits = Vec::new();
+        let mut incomplete = false;
+        for item_id in &item_ids {
+            let repo_label = registry
+                .get(item_id)
+                .and_then(|t| t.checkout_path.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| item_id.clone());
+
+            match scheduler.run_read(item_id, "weekly-report-log", cancel, |c| {
+                run_git_operation(
+                    &registry,
+                    item_id,
+                    &GitOperation::LogRecent { max_count: 200 },
+                    &cfg,
+                    c,
+                )
+            }) {
+                Ok(Some(out)) if out.exit_code == Some(0) => {
+                    for commit in parse_log_bytes(&out.stdout) {
+                        commits.push(crate::report::RepoCommitInput {
+                            repo_id: item_id.clone(),
+                            repo_label: repo_label.clone(),
+                            commit_oid: commit.oid,
+                            committer_epoch: commit.committer_epoch,
+                        });
+                    }
+                }
+                Ok(Some(_)) => incomplete = true,
+                Ok(None) => {}
+                Err(_) => incomplete = true,
+            }
+        }
+
+        // `build_weekly_report`'s window is half-open [start, end) so a boundary commit belongs
+        // to exactly one interval; passing `now_epoch` itself as `window_end_epoch` would exclude
+        // a commit made in the very same second as this call, which is not "outside the window."
+        Ok(crate::report::build_weekly_report(
+            &commits,
+            window_start_epoch,
+            now_epoch + 1,
+            now_epoch,
+            "UTC",
+            incomplete,
+        ))
     }
 
     /// Launches an approved local tool (`explorer`, `terminal`, or `vscode`) on a registered item
@@ -1932,6 +2008,66 @@ mod tests {
             .fetch_all(&scheduler, &cancel)
             .expect("fetch_all succeeds");
         assert_eq!(snapshot.rows.len(), 3, "all 3 items must still appear");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Regression test for plan 18.2's actual deliverable: `get_weekly_activity_report` gathers
+    /// real commit logs from trusted checkouts and feeds them through the tested
+    /// `report::build_weekly_report`, rather than the shipped `ActivityView.tsx` reimplementing
+    /// the concept in TypeScript against a different, coarser data shape.
+    #[test]
+    fn get_weekly_activity_report_counts_real_commits_from_trusted_checkouts() {
+        let root = temp_dir("weekly-report-root");
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+
+        {
+            let catalog = service.catalog.lock().expect("catalog lock");
+            let ws_id = service.current_workspace();
+            let root_id = catalog
+                .register_root(
+                    &ws_id,
+                    &root.to_string_lossy(),
+                    &root.to_string_lossy(),
+                    "fixture-key",
+                    3,
+                )
+                .expect("register root");
+            for i in 0..2 {
+                let repo = root.join(format!("repo-{i}"));
+                init_repo_with_one_commit(&repo);
+                catalog
+                    .upsert_local_item(
+                        &root_id,
+                        None,
+                        &repo.to_string_lossy(),
+                        &repo.to_string_lossy(),
+                        None,
+                        LocalItemKind::Checkout,
+                        TrustState::Trusted,
+                        1,
+                    )
+                    .expect("register local item");
+            }
+        }
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+        let report = service
+            .get_weekly_activity_report(&scheduler, &cancel)
+            .expect("weekly report succeeds");
+
+        assert!(!report.incomplete);
+        assert_eq!(
+            report.repos.len(),
+            2,
+            "both repos' single commit falls in the 7-day window"
+        );
+        for repo in &report.repos {
+            assert_eq!(repo.commits_in_window, 1);
+            assert!(!repo.inactive_over_30_days);
+            assert!(repo.last_commit_epoch.is_some());
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

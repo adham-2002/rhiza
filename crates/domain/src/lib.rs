@@ -7,6 +7,7 @@ pub mod health;
 pub mod identity;
 pub mod matching;
 pub mod remote_key;
+pub mod report;
 pub mod status;
 
 pub use dashboard::{
@@ -25,6 +26,7 @@ pub use health::{GitToolStatus, HEALTH_SCHEMA_VERSION, HealthResponse};
 pub use identity::{
     AnnotationTargetKind, LocalItemKind, ProviderKind, RemoteDirection, TrustState,
 };
+pub use report::{RepoActivitySummary, WeeklyActivityReport};
 pub use status::{CheckoutDetail, CheckoutStatus, CommitSummary, RemoteEntry, StatusFileEntry};
 
 #[cfg(all(test, feature = "ts-bindings"))]
@@ -95,5 +97,7 @@ mod ts_binding_tests {
         assert_binding_matches::<RootSummary>("RootSummary.ts");
         assert_binding_matches::<InventoryRow>("InventoryRow.ts");
         assert_binding_matches::<DashboardSnapshot>("DashboardSnapshot.ts");
+        assert_binding_matches::<RepoActivitySummary>("RepoActivitySummary.ts");
+        assert_binding_matches::<WeeklyActivityReport>("WeeklyActivityReport.ts");
     }
 }
