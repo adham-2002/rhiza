@@ -477,10 +477,20 @@ impl LocalInventoryService {
             .verify_for_execution(item_id)
             .map_err(|e| IpcError::new(IpcErrorCode::Denied, e.to_string(), false))?;
 
-        // Secret review on selected files before staging/committing.
+        // Secret review on selected files before staging/committing. A path that cannot be read
+        // as a regular file (deleted, a directory, permission-denied, too large) is denied rather
+        // than silently treated as empty content: an unreadable path is not a verified-safe path.
         for rel in paths {
             let full = checkout_dir.join(rel);
-            let bytes = std::fs::read(&full).unwrap_or_default();
+            let bytes = read_capped_text_bytes(&full, SECRET_SCAN_MAX_BYTES).map_err(|_| {
+                IpcError::new(
+                    IpcErrorCode::Denied,
+                    format!(
+                        "Commit blocked: '{rel}' could not be verified by secret review (unreadable, not a regular file, or too large)."
+                    ),
+                    false,
+                )
+            })?;
             let findings = scan_content_for_secrets(rel, &bytes);
             if let Some(hit) = findings.first() {
                 return Err(IpcError::new(
@@ -1300,6 +1310,30 @@ fn read_capped_text(path: &Path, max_bytes: usize) -> Option<String> {
     let mut buf = String::new();
     file.take(max_bytes as u64).read_to_string(&mut buf).ok()?;
     Some(buf)
+}
+
+/// Upper bound in bytes for any single file read for secret review before a commit.
+const SECRET_SCAN_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Reads a path's full byte content for secret review, denying by default rather than silently
+/// treating the path as empty: refuses non-regular-file paths (directories, symlinks, special
+/// files), unreadable paths, and files above `max_bytes` (a truncated read could hide a secret
+/// past the cutoff and falsely report a clean scan).
+fn read_capped_text_bytes(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    if metadata.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "file exceeds secret-review size limit",
+        ));
+    }
+    std::fs::read(path)
 }
 
 fn extract_origin_web_url(dir: &Path) -> Option<String> {
