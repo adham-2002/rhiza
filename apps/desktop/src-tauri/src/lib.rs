@@ -57,6 +57,8 @@ pub fn run() {
             commands::dashboard::clone_repository,
             commands::dashboard::initialize_plain_folder,
             commands::dashboard::publish_repository,
+            commands::dashboard::preview_batch,
+            commands::dashboard::execute_batch_operation,
             commands::dashboard::preview_commit,
             commands::dashboard::confirm_commit,
             commands::dashboard::pull_fast_forward,

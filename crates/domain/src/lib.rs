@@ -11,6 +11,9 @@ pub mod remote_key;
 pub mod report;
 pub mod status;
 
+pub use batch::{
+    BatchExecutionReport, BatchItemResult, BulkOperationKind, BulkPreviewRow, BulkRowDisposition,
+};
 pub use commit_review::CommitPreview;
 pub use dashboard::{
     DashboardSnapshot, InventoryRow, ProviderAccountSummary, RootSummary, WorkspaceSummary,
@@ -102,5 +105,10 @@ mod ts_binding_tests {
         assert_binding_matches::<RepoActivitySummary>("RepoActivitySummary.ts");
         assert_binding_matches::<WeeklyActivityReport>("WeeklyActivityReport.ts");
         assert_binding_matches::<CommitPreview>("CommitPreview.ts");
+        assert_binding_matches::<BulkOperationKind>("BulkOperationKind.ts");
+        assert_binding_matches::<BulkRowDisposition>("BulkRowDisposition.ts");
+        assert_binding_matches::<BulkPreviewRow>("BulkPreviewRow.ts");
+        assert_binding_matches::<BatchItemResult>("BatchItemResult.ts");
+        assert_binding_matches::<BatchExecutionReport>("BatchExecutionReport.ts");
     }
 }

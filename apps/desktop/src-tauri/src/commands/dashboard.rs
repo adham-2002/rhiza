@@ -1,7 +1,8 @@
 use spidergit_application::writes::ReviewStore;
 use spidergit_application::{LocalInventoryService, OperationScheduler};
 use spidergit_domain::{
-    CheckoutDetail, CommitPreview, DashboardSnapshot, IpcError, ManifestKind, WeeklyActivityReport,
+    BatchExecutionReport, BulkOperationKind, BulkPreviewRow, CheckoutDetail, CommitPreview,
+    DashboardSnapshot, IpcError, ManifestKind, WeeklyActivityReport,
 };
 use std::sync::Arc;
 use tauri::State;
@@ -157,7 +158,14 @@ pub fn publish_repository(
     repo_slug: String,
 ) -> Result<DashboardSnapshot, IpcError> {
     let cancel = scheduler.register_job_token(&item_id);
-    inventory.publish_repository(&item_id, &account_id, &owner_id, &repo_slug, &scheduler, &cancel)
+    inventory.publish_repository(
+        &item_id,
+        &account_id,
+        &owner_id,
+        &repo_slug,
+        &scheduler,
+        &cancel,
+    )
 }
 
 #[tauri::command]
@@ -246,4 +254,25 @@ pub fn open_in_launcher(
     launcher: String,
 ) -> Result<(), IpcError> {
     inventory.open_in_launcher(&item_id, &launcher)
+}
+
+#[tauri::command]
+pub fn preview_batch(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    op: BulkOperationKind,
+    item_ids: Vec<String>,
+) -> Result<Vec<BulkPreviewRow>, IpcError> {
+    inventory.preview_batch(op, &item_ids)
+}
+
+#[tauri::command]
+pub fn execute_batch_operation(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
+    op: BulkOperationKind,
+    item_ids: Vec<String>,
+) -> Result<BatchExecutionReport, IpcError> {
+    let job_id = format!("batch:{op:?}:{}", item_ids.len());
+    let cancel = scheduler.register_job_token(&job_id);
+    inventory.execute_batch_operation(op, &item_ids, &scheduler, &cancel)
 }

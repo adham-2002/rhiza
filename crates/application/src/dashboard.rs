@@ -1419,7 +1419,7 @@ fn is_needs_attention(status: Option<&CheckoutStatus>, last_error: Option<&str>)
         || !s.complete
 }
 
-fn parse_observation_json(
+pub(crate) fn parse_observation_json(
     raw: Option<&str>,
 ) -> (
     Option<CheckoutStatus>,

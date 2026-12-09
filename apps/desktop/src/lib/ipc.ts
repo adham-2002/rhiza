@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import type { BatchExecutionReport } from "./bindings/BatchExecutionReport";
+import type { BulkOperationKind } from "./bindings/BulkOperationKind";
+import type { BulkPreviewRow } from "./bindings/BulkPreviewRow";
 import type { CheckoutDetail } from "./bindings/CheckoutDetail";
 import type { CommitPreview } from "./bindings/CommitPreview";
 import type { DashboardSnapshot } from "./bindings/DashboardSnapshot";
@@ -9,6 +12,11 @@ import type { IpcErrorCode } from "./bindings/IpcErrorCode";
 import type { ManifestKind } from "./bindings/ManifestKind";
 import type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
 
+export type { BatchExecutionReport } from "./bindings/BatchExecutionReport";
+export type { BatchItemResult } from "./bindings/BatchItemResult";
+export type { BulkOperationKind } from "./bindings/BulkOperationKind";
+export type { BulkPreviewRow } from "./bindings/BulkPreviewRow";
+export type { BulkRowDisposition } from "./bindings/BulkRowDisposition";
 export type { CheckoutDetail } from "./bindings/CheckoutDetail";
 export type { CommitPreview } from "./bindings/CommitPreview";
 export type { CheckoutStatus } from "./bindings/CheckoutStatus";
@@ -284,6 +292,22 @@ export function publishRepository(
     ownerId,
     repoSlug,
   });
+}
+
+/** Read-only, frozen preview for a bulk operation over `itemIds` — touches no Git state. */
+export function previewBatch(op: BulkOperationKind, itemIds: string[]): Promise<BulkPreviewRow[]> {
+  return invokeTyped<BulkPreviewRow[]>("preview_batch", { op, itemIds });
+}
+
+/** Executes `op` against exactly `itemIds` — the frozen eligible set from a prior
+ * `previewBatch` call, not re-derived from current filters. Returns a final summary, not a
+ * live progress stream. `clone` and `metadata_assign` are rejected — see the Rust doc comment
+ * on `execute_batch_operation` for why. */
+export function executeBatchOperation(
+  op: BulkOperationKind,
+  itemIds: string[],
+): Promise<BatchExecutionReport> {
+  return invokeTyped<BatchExecutionReport>("execute_batch_operation", { op, itemIds });
 }
 
 /** Reviews a proposed commit: rejects already-staged content outside the selection and

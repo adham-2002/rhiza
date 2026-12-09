@@ -1,4 +1,6 @@
 #[cfg(feature = "writes")]
+pub mod batch;
+#[cfg(feature = "writes")]
 pub mod clone;
 #[cfg(feature = "writes")]
 pub mod dashboard;

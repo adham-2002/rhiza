@@ -3,6 +3,7 @@ use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
 pub enum BulkOperationKind {
     Refresh,
     Fetch,
@@ -11,7 +12,8 @@ pub enum BulkOperationKind {
     MetadataAssign,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
 pub enum BulkRowDisposition {
     Eligible,
     Blocked(String),
@@ -27,10 +29,33 @@ pub struct BulkTargetInput {
     pub diverged: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
 pub struct BulkPreviewRow {
     pub checkout_id: String,
     pub disposition: BulkRowDisposition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct BatchItemResult {
+    pub checkout_id: String,
+    pub succeeded: bool,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct BatchExecutionReport {
+    pub batch_id: String,
+    pub total: u32,
+    pub succeeded: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    pub results: Vec<BatchItemResult>,
 }
 
 /// Builds a frozen, deduplicated batch preview. Bulk commit, push and deletion are excluded by type.
