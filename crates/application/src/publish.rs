@@ -1,0 +1,573 @@
+use crate::dashboard::{
+    LocalInventoryService, build_snapshot, build_target_registry, load_protected_token,
+    parse_provider, scan_outgoing_history_for_secrets, scheduler_lock_key,
+};
+use crate::scheduler::OperationScheduler;
+use spidergit_domain::{DashboardSnapshot, IpcError, IpcErrorCode, ManifestKind, ProviderKind};
+use spidergit_git::onboard::{
+    OnboardError, create_gitignore_if_missing, verify_plain_folder_for_init,
+};
+use spidergit_git::operation::OperationClass;
+use spidergit_git::runner::{CancelToken, RunConfig, resolve_trusted_git, run_process_bounded};
+use spidergit_providers::auth::{CredentialStore, InMemoryCredentialStore};
+use spidergit_providers::github::GitHubAdapter;
+use spidergit_providers::gitlab::GitLabAdapter;
+use spidergit_providers::http::{HttpTransport, validate_https_instance};
+use spidergit_providers::transport::ReqwestTransport;
+use spidergit_providers::{ProviderAdapter, ProviderError};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+fn onboard_error_to_ipc(err: OnboardError) -> IpcError {
+    match err {
+        OnboardError::NestedInsideGitRepo => IpcError::new(
+            IpcErrorCode::Denied,
+            "This folder is inside an existing Git repository; initializing it here would create a nested repo.",
+            false,
+        ),
+        OnboardError::ContainsChildGitRepo => IpcError::new(
+            IpcErrorCode::Denied,
+            "This folder already contains a Git repository inside it; initializing it here would nest repos.",
+            false,
+        ),
+        OnboardError::Io(msg) => IpcError::new(IpcErrorCode::Internal, msg, true),
+    }
+}
+
+fn provider_error_to_ipc(err: &ProviderError) -> IpcError {
+    match err {
+        ProviderError::AuthRequired => IpcError::new(
+            IpcErrorCode::Authentication,
+            "Authentication failed: invalid, expired, or insufficient-scope token.",
+            false,
+        ),
+        ProviderError::Forbidden(msg) => IpcError::new(IpcErrorCode::Denied, msg.clone(), false),
+        ProviderError::NotFound => {
+            IpcError::new(IpcErrorCode::Missing, "Provider endpoint not found.", false)
+        }
+        ProviderError::Throttled { .. } => IpcError::new(
+            IpcErrorCode::RateLimit,
+            "Provider rate-limited this request. Try again shortly.",
+            true,
+        ),
+        ProviderError::Transient(msg) => {
+            IpcError::new(IpcErrorCode::Unavailable, msg.clone(), true)
+        }
+        ProviderError::InvalidHost(msg) => {
+            IpcError::new(IpcErrorCode::InvalidInput, msg.clone(), false)
+        }
+        ProviderError::DuplicateCursor => IpcError::new(
+            IpcErrorCode::Corrupt,
+            "Provider returned a duplicate pagination cursor.",
+            true,
+        ),
+        ProviderError::UnsupportedCapability(msg) => {
+            IpcError::new(IpcErrorCode::InvalidInput, msg.clone(), false)
+        }
+    }
+}
+
+impl LocalInventoryService {
+    /// Plan 15.1: converts a registered plain folder into a Git checkout in place — runs
+    /// `git init` only if `.git` doesn't already exist, creates a manifest-appropriate
+    /// `.gitignore` only if one is missing (never overwriting existing rules), and reclassifies
+    /// the *same* catalog row from `plain_folder` to `checkout` rather than creating a new one
+    /// (so pinned notes and tags on it survive). Does not stage or commit anything — the caller
+    /// reviews and commits via the normal `preview_commit`/`confirm_commit` flow afterward.
+    pub fn initialize_plain_folder(
+        &self,
+        item_id: &str,
+        manifest: ManifestKind,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let (path, root_path, kind_raw): (PathBuf, PathBuf, String) = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .query_row(
+                    "SELECT li.display_path, r.display_path, li.kind
+                     FROM local_item li JOIN root r ON r.id = li.root_id
+                     WHERE li.id = ?1 AND r.enabled = 1 AND li.detached_at IS NULL",
+                    [item_id],
+                    |row| {
+                        Ok((
+                            PathBuf::from(row.get::<_, String>(0)?),
+                            PathBuf::from(row.get::<_, String>(1)?),
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .map_err(|_| {
+                    IpcError::new(
+                        IpcErrorCode::Missing,
+                        "Selected item is not registered.",
+                        false,
+                    )
+                })?
+        };
+        if kind_raw != "plain_folder" {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Only a plain folder (not already a Git checkout) can be initialized.",
+                false,
+            ));
+        }
+
+        verify_plain_folder_for_init(&path, Some(&root_path)).map_err(onboard_error_to_ipc)?;
+
+        if !path.join(".git").exists() {
+            let git_bin = resolve_trusted_git(&path, None).map_err(|e| e.to_ipc_error())?;
+            let cfg = RunConfig {
+                timeout: Duration::from_secs(30),
+                ..RunConfig::default()
+            };
+            let out = run_process_bounded(
+                &git_bin,
+                &["init".to_string(), "-b".to_string(), "main".to_string()],
+                &path,
+                &cfg,
+                &CancelToken::new(),
+            )
+            .map_err(|e| e.to_ipc_error())?;
+            if out.exit_code != Some(0) {
+                return Err(IpcError::new(
+                    IpcErrorCode::Internal,
+                    "Failed to initialize a new Git repository in this folder.",
+                    true,
+                ));
+            }
+        }
+        let _ = create_gitignore_if_missing(&path, manifest);
+
+        {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .execute(
+                    "UPDATE local_item SET kind = 'checkout', trust = 'trusted', updated_at = datetime('now') WHERE id = ?1",
+                    [item_id],
+                )
+                .map_err(|_| {
+                    IpcError::new(
+                        IpcErrorCode::Internal,
+                        "Failed to reclassify this item as a checkout.",
+                        true,
+                    )
+                })?;
+        }
+
+        let ws_id = self.current_workspace();
+        let catalog = self.catalog.lock().expect("catalog lock");
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    /// Plan 15.2: publishes an already-initialized, already-committed checkout as a new private
+    /// repository on `account_id`'s provider. Reuses the checkout's existing reviewed first
+    /// commit (does not stage or commit anything itself — requires `HEAD` to already resolve),
+    /// creates an empty private remote through the real provider adapter, verifies the returned
+    /// visibility is actually private before proceeding, adds a non-conflicting remote name, and
+    /// pushes with the same outgoing-history secret scan `push_current_branch` uses. Never
+    /// deletes a remote as compensation for a later failure — if the push fails after the remote
+    /// was created, the remote is left in place for the user to retry against.
+    pub fn publish_repository(
+        &self,
+        item_id: &str,
+        account_id: &str,
+        owner_id: &str,
+        repo_slug: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let registry = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            build_target_registry(&catalog)?
+        };
+        let checkout_dir = registry
+            .verify_for_execution(item_id)
+            .map_err(|e| IpcError::new(IpcErrorCode::Denied, e.to_string(), false))?;
+        let git_bin = resolve_trusted_git(&checkout_dir, None).map_err(|e| e.to_ipc_error())?;
+        let cfg = RunConfig {
+            timeout: Duration::from_secs(30),
+            ..RunConfig::default()
+        };
+
+        let head_check = run_process_bounded(
+            &git_bin,
+            &[
+                "rev-parse".to_string(),
+                "--verify".to_string(),
+                "-q".to_string(),
+                "HEAD".to_string(),
+            ],
+            &checkout_dir,
+            &cfg,
+            cancel,
+        )
+        .map_err(|e| e.to_ipc_error())?;
+        if head_check.exit_code != Some(0) {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Commit at least one file before publishing — publish reuses your already-reviewed first commit, it does not create one.",
+                false,
+            ));
+        }
+
+        let (provider_raw, instance_key): (String, String) = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .query_row(
+                    "SELECT provider, instance_key FROM account WHERE id = ?1",
+                    [account_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|_| {
+                    IpcError::new(
+                        IpcErrorCode::Missing,
+                        "Selected provider account is not connected.",
+                        false,
+                    )
+                })?
+        };
+        let provider_kind = parse_provider(&provider_raw);
+        if matches!(provider_kind, ProviderKind::Other) {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Unsupported provider type.",
+                false,
+            ));
+        }
+
+        let token = load_protected_token(account_id)?;
+        let instance = validate_https_instance(&format!("https://{instance_key}"))
+            .map_err(|e| provider_error_to_ipc(&e))?;
+        let transport: Arc<dyn HttpTransport> =
+            Arc::new(ReqwestTransport::new().map_err(|e| provider_error_to_ipc(&e))?);
+        let creds: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::default());
+        creds
+            .store_secret(account_id, &token)
+            .map_err(|e| provider_error_to_ipc(&e))?;
+
+        let remote_record = match provider_kind {
+            ProviderKind::Github => GitHubAdapter::new(instance, transport, creds)
+                .create_private(account_id, owner_id, repo_slug),
+            ProviderKind::Gitlab => GitLabAdapter::new(instance, transport, creds)
+                .create_private(account_id, owner_id, repo_slug),
+            ProviderKind::Other => unreachable!("rejected above"),
+        }
+        .map_err(|e| provider_error_to_ipc(&e))?;
+
+        if remote_record.visibility != "private" {
+            return Err(IpcError::new(
+                IpcErrorCode::Denied,
+                "Provider did not confirm private visibility for the new repository; aborting rather than risk a public leak. The created remote was left untouched for manual review.",
+                false,
+            ));
+        }
+
+        let remotes_out = run_process_bounded(
+            &git_bin,
+            &["remote".to_string()],
+            &checkout_dir,
+            &cfg,
+            cancel,
+        )
+        .map_err(|e| e.to_ipc_error())?;
+        let existing: HashSet<String> = String::from_utf8_lossy(&remotes_out.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .collect();
+        let remote_name = if !existing.contains("origin") {
+            "origin".to_string()
+        } else {
+            (1..1000)
+                .map(|n| format!("origin{n}"))
+                .find(|name| !existing.contains(name))
+                .unwrap_or_else(|| {
+                    format!(
+                        "spidergit-{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_nanos())
+                            .unwrap_or(0)
+                    )
+                })
+        };
+
+        let lock_key = scheduler_lock_key(&registry, item_id);
+        let add_out = scheduler
+            .run_action(OperationClass::LocalMutation, &lock_key, cancel, |c| {
+                run_process_bounded(
+                    &git_bin,
+                    &[
+                        "remote".to_string(),
+                        "add".to_string(),
+                        remote_name.clone(),
+                        remote_record.https_clone_url.clone(),
+                    ],
+                    &checkout_dir,
+                    &cfg,
+                    c,
+                )
+            })
+            .map_err(|e| e.to_ipc_error())?;
+        if add_out.exit_code != Some(0) {
+            return Err(IpcError::new(
+                IpcErrorCode::Internal,
+                format!(
+                    "Created the private remote but could not add it locally as '{remote_name}'. The remote on the provider was left in place; add it manually and push."
+                ),
+                true,
+            ));
+        }
+
+        if let Some(hit) = scan_outgoing_history_for_secrets(&git_bin, &checkout_dir, &cfg, cancel)
+            .map_err(|e| e.to_ipc_error())?
+        {
+            return Err(IpcError::new(
+                IpcErrorCode::Denied,
+                format!(
+                    "Push blocked by secret review ({} found in outgoing history). The remote was created but nothing was pushed; remove the secret and push manually.",
+                    hit.rule
+                ),
+                false,
+            ));
+        }
+
+        let push_out = scheduler
+            .run_action(OperationClass::Push, &lock_key, cancel, |c| {
+                run_process_bounded(
+                    &git_bin,
+                    &[
+                        "push".to_string(),
+                        "-u".to_string(),
+                        remote_name.clone(),
+                        "HEAD".to_string(),
+                    ],
+                    &checkout_dir,
+                    &cfg,
+                    c,
+                )
+            })
+            .map_err(|e| e.to_ipc_error())?;
+
+        let generation = self.next_generation();
+        let outcome =
+            crate::dashboard::compute_refresh_outcome(scheduler, &registry, item_id, cancel);
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        crate::dashboard::persist_refresh_outcome(&mut catalog, item_id, generation, outcome);
+
+        if push_out.exit_code != Some(0) {
+            return Err(IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Private repository created and remote added, but the first push failed. Retry the push; the remote was not deleted.",
+                true,
+            ));
+        }
+
+        let ws_id = self.current_workspace();
+        build_snapshot(&catalog, &ws_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spidergit_domain::{LocalItemKind, TrustState};
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "spidergit-publish-{label}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn register_plain_folder(
+        service: &LocalInventoryService,
+        root: &std::path::Path,
+        folder: &std::path::Path,
+    ) -> String {
+        let catalog = service.catalog.lock().expect("catalog lock");
+        let ws_id = service.current_workspace();
+        let root_id = catalog
+            .register_root(
+                &ws_id,
+                &root.to_string_lossy(),
+                &root.to_string_lossy(),
+                "fixture-key",
+                3,
+            )
+            .expect("register root");
+        catalog
+            .upsert_local_item(
+                &root_id,
+                None,
+                &folder.to_string_lossy(),
+                &folder.to_string_lossy(),
+                None,
+                LocalItemKind::PlainFolder,
+                TrustState::Untrusted,
+                1,
+            )
+            .expect("register plain folder")
+    }
+
+    #[test]
+    fn initialize_plain_folder_inits_git_adds_gitignore_and_reclassifies_in_place() {
+        let root = temp_dir("init-happy");
+        let folder = root.join("my-app");
+        std::fs::create_dir_all(&folder).expect("create folder");
+        std::fs::write(folder.join(".env"), "SECRET=1\n").expect("write env file");
+
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let item_id = register_plain_folder(&service, &root, &folder);
+
+        let snapshot = service
+            .initialize_plain_folder(&item_id, ManifestKind::Node)
+            .expect("initialize succeeds");
+
+        assert!(folder.join(".git").exists(), "git init must have run");
+        let gitignore = std::fs::read_to_string(folder.join(".gitignore")).expect("gitignore");
+        assert!(gitignore.contains(".env"), "template must exclude .env");
+
+        let row = snapshot
+            .rows
+            .iter()
+            .find(|r| r.id == item_id)
+            .expect("reclassified row present under the same id");
+        assert_eq!(row.kind, LocalItemKind::Checkout);
+        assert_eq!(row.trust, TrustState::Trusted);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn initialize_plain_folder_preserves_an_existing_gitignore() {
+        let root = temp_dir("init-preserve");
+        let folder = root.join("my-app");
+        std::fs::create_dir_all(&folder).expect("create folder");
+        std::fs::write(folder.join(".gitignore"), "custom-rule/\n").expect("existing gitignore");
+
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let item_id = register_plain_folder(&service, &root, &folder);
+
+        service
+            .initialize_plain_folder(&item_id, ManifestKind::Rust)
+            .expect("initialize succeeds");
+
+        assert_eq!(
+            std::fs::read_to_string(folder.join(".gitignore")).expect("gitignore"),
+            "custom-rule/\n",
+            "pre-existing .gitignore content must survive untouched"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn initialize_plain_folder_rejects_nesting_inside_an_existing_repo() {
+        let root = temp_dir("init-nested");
+        let parent = root.join("parent");
+        std::fs::create_dir_all(parent.join(".git")).expect("fake parent git");
+        let child = parent.join("child");
+        std::fs::create_dir_all(&child).expect("create child");
+
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let item_id = register_plain_folder(&service, &root, &child);
+
+        let err = service
+            .initialize_plain_folder(&item_id, ManifestKind::Node)
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::Denied);
+        assert!(
+            !child.join(".git").exists(),
+            "no nested repo must be created"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn publish_repository_rejects_before_touching_the_network_when_there_is_no_commit_yet() {
+        let root = temp_dir("publish-no-commit");
+        let folder = root.join("my-app");
+        std::fs::create_dir_all(&folder).expect("create folder");
+
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let item_id = register_plain_folder(&service, &root, &folder);
+        service
+            .initialize_plain_folder(&item_id, ManifestKind::Node)
+            .expect("initialize succeeds");
+        // No commit made: HEAD does not resolve yet.
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+        let err = service
+            .publish_repository(
+                &item_id,
+                "nonexistent-account",
+                "personal",
+                "repo",
+                &scheduler,
+                &cancel,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+        assert!(err.safe_message.contains("Commit at least one file"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn publish_repository_rejects_an_unconnected_provider_account() {
+        let root = temp_dir("publish-no-account");
+        let folder = root.join("my-app");
+        std::fs::create_dir_all(&folder).expect("create folder");
+        std::fs::write(folder.join("a.txt"), "hi\n").expect("write file");
+
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let item_id = register_plain_folder(&service, &root, &folder);
+        service
+            .initialize_plain_folder(&item_id, ManifestKind::Node)
+            .expect("initialize succeeds");
+
+        // Commit directly via git so this test stays independent of the review-gate flow.
+        let run_git = |args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&folder)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+                .status()
+                .expect("git cmd");
+            assert!(st.success());
+        };
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "first"]);
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+        let err = service
+            .publish_repository(
+                &item_id,
+                "nonexistent-account",
+                "personal",
+                "repo",
+                &scheduler,
+                &cancel,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::Missing);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

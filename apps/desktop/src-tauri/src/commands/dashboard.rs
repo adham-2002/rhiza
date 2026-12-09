@@ -1,7 +1,7 @@
 use spidergit_application::writes::ReviewStore;
 use spidergit_application::{LocalInventoryService, OperationScheduler};
 use spidergit_domain::{
-    CheckoutDetail, CommitPreview, DashboardSnapshot, IpcError, WeeklyActivityReport,
+    CheckoutDetail, CommitPreview, DashboardSnapshot, IpcError, ManifestKind, WeeklyActivityReport,
 };
 use std::sync::Arc;
 use tauri::State;
@@ -136,6 +136,28 @@ pub fn clone_repository(
     let job_id = format!("clone:{root_id}:{folder_name}");
     let cancel = scheduler.register_job_token(&job_id);
     inventory.clone_repository(&root_id, &folder_name, &source_url, &scheduler, &cancel)
+}
+
+#[tauri::command]
+pub fn initialize_plain_folder(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    item_id: String,
+    manifest: ManifestKind,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.initialize_plain_folder(&item_id, manifest)
+}
+
+#[tauri::command]
+pub fn publish_repository(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
+    item_id: String,
+    account_id: String,
+    owner_id: String,
+    repo_slug: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    let cancel = scheduler.register_job_token(&item_id);
+    inventory.publish_repository(&item_id, &account_id, &owner_id, &repo_slug, &scheduler, &cancel)
 }
 
 #[tauri::command]

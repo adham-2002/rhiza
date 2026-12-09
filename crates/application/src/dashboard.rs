@@ -1105,7 +1105,7 @@ fn list_trusted_checkout_ids(
     Ok(ids)
 }
 
-fn build_target_registry(catalog: &Catalog) -> Result<TargetRegistry, IpcError> {
+pub(crate) fn build_target_registry(catalog: &Catalog) -> Result<TargetRegistry, IpcError> {
     let mut registry = TargetRegistry::default();
     let mut stmt = catalog
         .connection()
@@ -1144,7 +1144,7 @@ fn build_target_registry(catalog: &Catalog) -> Result<TargetRegistry, IpcError> 
 /// Returns the scheduler lock key for one registered target: its persisted
 /// `common_git_dir_key` when known, otherwise its checkout path, so every mutation on the same
 /// underlying repository is still mutually exclusive even before discovery has populated the key.
-fn scheduler_lock_key(registry: &TargetRegistry, item_id: &str) -> String {
+pub(crate) fn scheduler_lock_key(registry: &TargetRegistry, item_id: &str) -> String {
     registry
         .get(item_id)
         .and_then(|t| {
@@ -1157,7 +1157,7 @@ fn scheduler_lock_key(registry: &TargetRegistry, item_id: &str) -> String {
 
 /// Outcome of a `status` + `log` refresh pass for one item, computed with no catalog lock held so
 /// the (potentially slow) Git subprocess calls never block unrelated commands sharing the catalog.
-enum RefreshOutcome {
+pub(crate) enum RefreshOutcome {
     Success { elapsed_ms: i64, json: String },
     Error { code: String, message: String },
 }
@@ -1236,7 +1236,7 @@ fn compute_write_fingerprint(
 /// though the net diff between upstream and HEAD would show no change for that content. Falls
 /// back to the last 50 commits' patches when no upstream is configured (first publication of a
 /// branch), since there is nothing to diff against yet.
-fn scan_outgoing_history_for_secrets(
+pub(crate) fn scan_outgoing_history_for_secrets(
     git_bin: &Path,
     checkout_dir: &Path,
     cfg: &RunConfig,
@@ -1290,7 +1290,7 @@ enum StageCommitResult {
 /// Computes a fresh `status` + (if not unborn) `log` observation for `item_id` through the
 /// scheduler's bounded read slots. Returns `None` when an equivalent read was already in-flight
 /// (coalesced) and nothing new to persist, matching `OperationScheduler::run_read`.
-fn compute_refresh_outcome(
+pub(crate) fn compute_refresh_outcome(
     scheduler: &OperationScheduler,
     registry: &TargetRegistry,
     item_id: &str,
@@ -1351,7 +1351,7 @@ fn compute_refresh_outcome(
 /// Persists a previously computed refresh outcome. The only catalog-lock-holding step in the
 /// refresh path — everything slow (the Git subprocess calls in `compute_refresh_outcome`) has
 /// already finished by the time this runs.
-fn persist_refresh_outcome(
+pub(crate) fn persist_refresh_outcome(
     catalog: &mut Catalog,
     item_id: &str,
     generation: i64,
@@ -1395,7 +1395,7 @@ fn parse_trust(raw: &str) -> TrustState {
     }
 }
 
-fn parse_provider(raw: &str) -> ProviderKind {
+pub(crate) fn parse_provider(raw: &str) -> ProviderKind {
     match raw {
         "github" => ProviderKind::Github,
         "gitlab" => ProviderKind::Gitlab,
@@ -1663,7 +1663,7 @@ fn verify_provider_token(
     })
 }
 
-fn provider_error_to_ipc(err: &spidergit_providers::ProviderError) -> IpcError {
+pub(crate) fn provider_error_to_ipc(err: &spidergit_providers::ProviderError) -> IpcError {
     use spidergit_providers::ProviderError;
     match err {
         ProviderError::AuthRequired => IpcError::new(
@@ -1780,13 +1780,10 @@ fn delete_protected_token(account_id: &str) -> Result<(), std::io::Error> {
 }
 
 /// Decrypts a token previously written by `store_protected_token`, symmetric with it (DPAPI
-/// current-user scope via `ConvertTo-SecureString`/`SecureStringToBSTR`). Nothing called this
-/// before — a connected account's token could be encrypted and stored but never read back,
-/// which meant no sync against the provider could ever actually authenticate. Not yet called by
-/// the app (wiring an actual sync feature to it is a separate, UI-facing plan), so it is
-/// explicitly allowed to be currently unused rather than deleted or left silently broken.
-#[allow(dead_code)]
-fn load_protected_token(account_id: &str) -> Result<String, IpcError> {
+/// current-user scope via `ConvertTo-SecureString`/`SecureStringToBSTR`). Used by
+/// `crate::publish::publish_repository` to authenticate against the provider when creating a
+/// private remote.
+pub(crate) fn load_protected_token(account_id: &str) -> Result<String, IpcError> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 

@@ -55,6 +55,8 @@ pub fn run() {
             commands::dashboard::fetch_item,
             commands::dashboard::fetch_all_checkouts,
             commands::dashboard::clone_repository,
+            commands::dashboard::initialize_plain_folder,
+            commands::dashboard::publish_repository,
             commands::dashboard::preview_commit,
             commands::dashboard::confirm_commit,
             commands::dashboard::pull_fast_forward,

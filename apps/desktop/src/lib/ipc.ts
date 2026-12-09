@@ -6,6 +6,7 @@ import type { DashboardSnapshot } from "./bindings/DashboardSnapshot";
 import type { HealthResponse } from "./bindings/HealthResponse";
 import type { IpcError } from "./bindings/IpcError";
 import type { IpcErrorCode } from "./bindings/IpcErrorCode";
+import type { ManifestKind } from "./bindings/ManifestKind";
 import type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
 
 export type { CheckoutDetail } from "./bindings/CheckoutDetail";
@@ -18,6 +19,7 @@ export type { HealthResponse } from "./bindings/HealthResponse";
 export type { InventoryRow } from "./bindings/InventoryRow";
 export type { IpcError } from "./bindings/IpcError";
 export type { IpcErrorCode } from "./bindings/IpcErrorCode";
+export type { ManifestKind } from "./bindings/ManifestKind";
 export type { ProviderAccountSummary } from "./bindings/ProviderAccountSummary";
 export type { ProviderKind } from "./bindings/ProviderKind";
 export type { RemoteEntry } from "./bindings/RemoteEntry";
@@ -256,6 +258,32 @@ export function cloneRepository(
   sourceUrl: string,
 ): Promise<DashboardSnapshot> {
   return invokeTyped<DashboardSnapshot>("clone_repository", { rootId, folderName, sourceUrl });
+}
+
+/** Converts a registered plain folder into a Git checkout in place (git init if needed, a
+ * manifest-appropriate .gitignore if missing, reclassified under the same catalog id). Commit
+ * normally afterward via `previewCommit`/`confirmCommit`, then call `publishRepository`. */
+export function initializePlainFolder(
+  itemId: string,
+  manifest: ManifestKind,
+): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("initialize_plain_folder", { itemId, manifest });
+}
+
+/** Publishes an already-committed checkout as a new private repository on `accountId`'s
+ * provider, adds the remote, and pushes. No UI calls this yet — see `cloneRepository`'s note. */
+export function publishRepository(
+  itemId: string,
+  accountId: string,
+  ownerId: string,
+  repoSlug: string,
+): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("publish_repository", {
+    itemId,
+    accountId,
+    ownerId,
+    repoSlug,
+  });
 }
 
 /** Reviews a proposed commit: rejects already-staged content outside the selection and
