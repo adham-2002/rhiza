@@ -1,4 +1,6 @@
 #[cfg(feature = "writes")]
+pub mod clone;
+#[cfg(feature = "writes")]
 pub mod dashboard;
 pub mod discovery;
 pub mod health;

@@ -126,6 +126,19 @@ pub fn fetch_all_checkouts(
 }
 
 #[tauri::command]
+pub fn clone_repository(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
+    root_id: String,
+    folder_name: String,
+    source_url: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    let job_id = format!("clone:{root_id}:{folder_name}");
+    let cancel = scheduler.register_job_token(&job_id);
+    inventory.clone_repository(&root_id, &folder_name, &source_url, &scheduler, &cancel)
+}
+
+#[tauri::command]
 pub fn preview_commit(
     inventory: State<'_, Arc<LocalInventoryService>>,
     review_store: State<'_, Arc<ReviewStore>>,

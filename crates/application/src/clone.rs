@@ -1,0 +1,410 @@
+use crate::dashboard::LocalInventoryService;
+use crate::scheduler::OperationScheduler;
+use spidergit_domain::{DashboardSnapshot, IpcError, IpcErrorCode, normalize_canonical_key};
+use spidergit_git::clone::{ClonePlanError, plan_clone_destinations};
+use spidergit_git::discovery::ScanOptions;
+use spidergit_git::operation::OperationClass;
+use spidergit_git::runner::{CancelToken, RunConfig, resolve_trusted_git, run_process_bounded};
+use std::path::PathBuf;
+
+/// Rejects anything that isn't an explicit HTTPS or SSH remote, and anything that could be
+/// mistaken for a command-line flag — the same option-injection concern `operation.rs`'s typed
+/// operations guard against, applied here since `source_url` is user-supplied free text rather
+/// than data already validated by a provider adapter.
+fn validate_clone_source(source_url: &str) -> Result<(), IpcError> {
+    let trimmed = source_url.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return Err(IpcError::new(
+            IpcErrorCode::InvalidInput,
+            "Clone source URL must be 1 to 2048 characters.",
+            false,
+        ));
+    }
+    if trimmed.starts_with('-') {
+        return Err(IpcError::new(
+            IpcErrorCode::InvalidInput,
+            "Option-like clone source URLs are rejected.",
+            false,
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(IpcError::new(
+            IpcErrorCode::InvalidInput,
+            "Clone source URL contains forbidden control characters.",
+            false,
+        ));
+    }
+    let is_https = trimmed.starts_with("https://");
+    let is_ssh = trimmed.starts_with("ssh://") || trimmed.starts_with("git@");
+    let is_local_file = trimmed.starts_with("file://");
+    if !is_https && !is_ssh && !is_local_file {
+        return Err(IpcError::new(
+            IpcErrorCode::InvalidInput,
+            "Clone source must be an https://, SSH (ssh:// or git@host:...), or file:// URL.",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+fn clone_plan_error_to_ipc(err: ClonePlanError) -> IpcError {
+    let message = match err {
+        ClonePlanError::ReservedWindowsName(name) => {
+            format!("'{name}' is a reserved Windows device name and cannot be used as a folder.")
+        }
+        ClonePlanError::PathTraversal(name) => {
+            format!("'{name}' is not a valid single folder name.")
+        }
+        ClonePlanError::DestinationExists(path) => {
+            format!("Destination already exists: {}", path.display())
+        }
+        ClonePlanError::CaseCollision(name) => {
+            format!("'{name}' collides case-insensitively with another selected name.")
+        }
+    };
+    IpcError::new(IpcErrorCode::InvalidInput, message, false)
+}
+
+impl LocalInventoryService {
+    /// Clones `source_url` into a new folder named `folder_name` under the registered root
+    /// `root_id`, then registers, scans, and trusts the result — implementing plan 13.2 in full:
+    /// an exclusive sibling staging directory (never the final path directly, so a half-cloned
+    /// repository is never mistaken for a real checkout), a bounded `git clone` through the
+    /// scheduler's clone slots, verification that the clone actually produced a `.git` directory,
+    /// a no-replace promotion that re-checks for a destination collision created *after* the
+    /// original preview (plan 13.1's "a folder created externally after preview is protected"),
+    /// and catalog registration only after that promotion succeeds.
+    pub fn clone_repository(
+        &self,
+        root_id: &str,
+        folder_name: &str,
+        source_url: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        validate_clone_source(source_url)?;
+
+        let (root_path, depth): (PathBuf, i64) = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .query_row(
+                    "SELECT canonical_path, depth FROM root WHERE id = ?1 AND enabled = 1",
+                    [root_id],
+                    |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get::<_, i64>(1)?)),
+                )
+                .map_err(|_| {
+                    IpcError::new(
+                        IpcErrorCode::Missing,
+                        "Selected destination root is not registered.",
+                        false,
+                    )
+                })?
+        };
+
+        let final_path = plan_clone_destinations(&root_path, &[folder_name.to_string()])
+            .map_err(clone_plan_error_to_ipc)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                IpcError::new(IpcErrorCode::Internal, "No destination computed.", false)
+            })?;
+
+        let staging_name = format!(
+            ".spidergit-clone-staging-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let staging_dir = root_path.join(&staging_name);
+        // Ownership record is a *sibling* file, not a file inside the staging directory: `git
+        // clone` refuses to clone into a destination that already exists and is non-empty, so
+        // the staging directory itself must stay absent until git creates it fresh.
+        let marker_path = root_path.join(format!("{staging_name}.owned"));
+        std::fs::write(&marker_path, "").map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Internal,
+                "Could not create a staging ownership record for the clone.",
+                true,
+            )
+        })?;
+
+        let git_bin = resolve_trusted_git(&root_path, None).map_err(|e| e.to_ipc_error())?;
+        let cfg = RunConfig {
+            timeout: OperationClass::Clone.default_timeout(),
+            ..RunConfig::default()
+        };
+        let lock_key = staging_dir.to_string_lossy().into_owned();
+
+        let clone_outcome = scheduler.run_action(OperationClass::Clone, &lock_key, cancel, |c| {
+            run_process_bounded(
+                &git_bin,
+                &[
+                    "clone".to_string(),
+                    "--".to_string(),
+                    source_url.to_string(),
+                    staging_dir.to_string_lossy().into_owned(),
+                ],
+                &root_path,
+                &cfg,
+                c,
+            )
+        });
+
+        let cleanup_staging = || {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            let _ = std::fs::remove_file(&marker_path);
+        };
+
+        let out = match clone_outcome {
+            Ok(out) => out,
+            Err(e) => {
+                cleanup_staging();
+                return Err(e.to_ipc_error());
+            }
+        };
+        if out.exit_code != Some(0) {
+            cleanup_staging();
+            return Err(IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Clone failed (check the URL, network connectivity, and authentication).",
+                true,
+            ));
+        }
+        if !staging_dir.join(".git").exists() {
+            cleanup_staging();
+            return Err(IpcError::new(
+                IpcErrorCode::Corrupt,
+                "Clone did not produce a valid Git checkout.",
+                false,
+            ));
+        }
+
+        // Re-check immediately before promoting: a folder created here after the original
+        // destination plan must still be protected, not silently overwritten.
+        if final_path.exists() {
+            cleanup_staging();
+            return Err(IpcError::new(
+                IpcErrorCode::Denied,
+                "Destination now exists; the clone was discarded rather than overwrite it.",
+                false,
+            ));
+        }
+        std::fs::rename(&staging_dir, &final_path).map_err(|_| {
+            // Deliberately not cleaned up: an uncertain leftover after a failed promotion is
+            // reported, not silently deleted, since it may be the only verified-complete copy.
+            IpcError::new(
+                IpcErrorCode::Internal,
+                format!(
+                    "Clone completed but could not be moved into place. The completed clone is left at {} for manual recovery.",
+                    staging_dir.display()
+                ),
+                true,
+            )
+        })?;
+        let _ = std::fs::remove_file(&marker_path);
+
+        // Register, scan, and trust only now that the checkout is at its final, promoted path.
+        let generation = self.next_generation();
+        {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            let options = ScanOptions {
+                max_depth: depth.max(1) as u32,
+                ..ScanOptions::default()
+            };
+            let _ = crate::discovery::scan_and_persist_root(
+                &catalog, root_id, &root_path, &options, generation,
+            );
+        }
+
+        let canonical_final = std::fs::canonicalize(&final_path).unwrap_or(final_path);
+        let canonical_key = normalize_canonical_key(&canonical_final.to_string_lossy());
+        let new_item_id: Option<String> = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .query_row(
+                    "SELECT id FROM local_item WHERE canonical_key = ?1 AND detached_at IS NULL",
+                    [&canonical_key],
+                    |r| r.get(0),
+                )
+                .ok()
+        };
+
+        if let Some(item_id) = new_item_id {
+            return self.trust_item_and_scan(&item_id, scheduler, cancel);
+        }
+
+        let ws_id = self.current_workspace();
+        let catalog = self.catalog.lock().expect("catalog lock");
+        crate::dashboard::build_snapshot(&catalog, &ws_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spidergit_domain::TrustState;
+    use std::process::Command;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "spidergit-clone-{label}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn run_git_in(repo: &std::path::Path, args: &[&str]) {
+        let st = Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+            .status()
+            .expect("git cmd");
+        assert!(st.success(), "git {args:?} failed");
+    }
+
+    fn init_source_repo_with_one_commit(repo: &std::path::Path) {
+        std::fs::create_dir_all(repo).expect("create repo dir");
+        run_git_in(repo, &["init", "-b", "main"]);
+        std::fs::write(repo.join("hello.txt"), "hi\n").expect("write fixture file");
+        run_git_in(repo, &["add", "."]);
+        run_git_in(repo, &["commit", "-m", "first"]);
+    }
+
+    fn file_url(path: &std::path::Path) -> String {
+        format!("file://{}", path.to_string_lossy().replace('\\', "/"))
+    }
+
+    #[test]
+    fn clone_repository_full_round_trip_promotes_registers_and_trusts() {
+        let base = temp_dir("happy-path");
+        let source_repo = base.join("source");
+        init_source_repo_with_one_commit(&source_repo);
+        let dest_root = base.join("dest-root");
+        std::fs::create_dir_all(&dest_root).expect("create dest root");
+
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let root_id = {
+            let catalog = service.catalog.lock().expect("catalog lock");
+            let ws_id = service.current_workspace();
+            catalog
+                .register_root(
+                    &ws_id,
+                    &dest_root.to_string_lossy(),
+                    &dest_root.to_string_lossy(),
+                    "fixture-key",
+                    3,
+                )
+                .expect("register root")
+        };
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+        let snapshot = service
+            .clone_repository(
+                &root_id,
+                "cloned-repo",
+                &file_url(&source_repo),
+                &scheduler,
+                &cancel,
+            )
+            .expect("clone succeeds");
+
+        let final_path = dest_root.join("cloned-repo");
+        assert!(
+            final_path.join(".git").exists(),
+            "promoted checkout must exist"
+        );
+        assert!(
+            !dest_root.read_dir().expect("read dest root").any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("staging")),
+            "no staging directory should remain after a successful clone"
+        );
+        assert!(
+            snapshot
+                .rows
+                .iter()
+                .any(|r| r.display_path == final_path.to_string_lossy()),
+            "cloned checkout must be registered and appear in the snapshot"
+        );
+        let cloned_row = snapshot
+            .rows
+            .iter()
+            .find(|r| r.display_path == final_path.to_string_lossy())
+            .expect("cloned row present");
+        assert_eq!(cloned_row.trust, TrustState::Trusted);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn clone_repository_rejects_a_destination_that_already_exists() {
+        let base = temp_dir("existing-dest");
+        let source_repo = base.join("source");
+        init_source_repo_with_one_commit(&source_repo);
+        let dest_root = base.join("dest-root");
+        std::fs::create_dir_all(dest_root.join("already-here")).expect("pre-create destination");
+
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let root_id = {
+            let catalog = service.catalog.lock().expect("catalog lock");
+            let ws_id = service.current_workspace();
+            catalog
+                .register_root(
+                    &ws_id,
+                    &dest_root.to_string_lossy(),
+                    &dest_root.to_string_lossy(),
+                    "fixture-key",
+                    3,
+                )
+                .expect("register root")
+        };
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+        let err = service
+            .clone_repository(
+                &root_id,
+                "already-here",
+                &file_url(&source_repo),
+                &scheduler,
+                &cancel,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn clone_repository_rejects_non_https_non_ssh_non_file_sources() {
+        assert_eq!(
+            validate_clone_source("http://insecure.example.com/x.git")
+                .unwrap_err()
+                .code,
+            IpcErrorCode::InvalidInput
+        );
+        assert_eq!(
+            validate_clone_source("--upload-pack=calc.exe")
+                .unwrap_err()
+                .code,
+            IpcErrorCode::InvalidInput
+        );
+        assert!(validate_clone_source("https://github.com/acme/repo.git").is_ok());
+        assert!(validate_clone_source("git@github.com:acme/repo.git").is_ok());
+    }
+}

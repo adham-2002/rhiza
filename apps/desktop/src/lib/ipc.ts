@@ -247,6 +247,17 @@ export function fetchAllCheckouts(): Promise<DashboardSnapshot> {
   return invokeTyped<DashboardSnapshot>("fetch_all_checkouts");
 }
 
+/** Clones `sourceUrl` into a new folder named `folderName` under the registered root `rootId`.
+ * No UI calls this yet — a clone entry point (destination picker, URL input, progress) is a
+ * separate UI design task; this makes the capability real and callable. */
+export function cloneRepository(
+  rootId: string,
+  folderName: string,
+  sourceUrl: string,
+): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("clone_repository", { rootId, folderName, sourceUrl });
+}
+
 /** Reviews a proposed commit: rejects already-staged content outside the selection and
  * partially-staged selected files, then returns a short-lived, single-use `reviewId` that
  * `confirmCommit` must present. Nothing is staged or committed by this call. */

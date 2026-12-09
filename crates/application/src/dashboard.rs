@@ -38,7 +38,7 @@ struct PersistedObservation {
 }
 
 pub struct LocalInventoryService {
-    catalog: Mutex<Catalog>,
+    pub(crate) catalog: Mutex<Catalog>,
     active_workspace_id: Mutex<String>,
     generation: AtomicI64,
 }
@@ -77,11 +77,11 @@ impl LocalInventoryService {
         })
     }
 
-    fn next_generation(&self) -> i64 {
+    pub(crate) fn next_generation(&self) -> i64 {
         self.generation.fetch_add(1, Ordering::SeqCst)
     }
 
-    fn current_workspace(&self) -> String {
+    pub(crate) fn current_workspace(&self) -> String {
         self.active_workspace_id.lock().expect("ws lock").clone()
     }
 
@@ -1444,7 +1444,10 @@ fn parse_observation_json(
     (None, None, None, None)
 }
 
-fn build_snapshot(catalog: &Catalog, active_ws_id: &str) -> Result<DashboardSnapshot, IpcError> {
+pub(crate) fn build_snapshot(
+    catalog: &Catalog,
+    active_ws_id: &str,
+) -> Result<DashboardSnapshot, IpcError> {
     let conn = catalog.connection();
 
     let mut ws_stmt = conn
