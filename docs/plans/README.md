@@ -2,6 +2,12 @@
 
 Use this file to choose one ready item. Open its linked plan and the referenced design notes. The numbers are stable identifiers. Dependencies determine the execution order. All boxes start open.
 
+**Legend:** ☑ verified complete, evidence on file. ⚠ corrected 2026-12-09 after backfilling
+missing evidence — the Rust *library* pieces this plan names are implemented and tested, but the
+plan's actual goal (an orchestrated, usable capability) is not met: either an execution/
+orchestration layer was never written, or a safety property the plan requires isn't wired into
+the code path the app actually runs. See each plan's `docs/evidence/NN.md` for the precise gap.
+
 | Done | ID and checklist | Requires | Observable result |
 |---|---|---|---|
 | ☑ | [01 · Foundation](01-foundation.md) | None | Launch a Windows desktop shell and demonstrate a typed round trip. |
@@ -12,27 +18,28 @@ Use this file to choose one ready item. Open its linked plan and the referenced 
 | ☑ | [06 · Local dashboard](06-dashboard.md) | [02](02-storage.md) · [05](05-status.md) | Replace opening dozens of terminals with one searchable, keyboard-friendly list. |
 | ☑ | [07 · Workspaces and collections](07-organization.md) | [06](06-dashboard.md) | Organize multiple repositories under one product while keeping work and personal identities separate. |
 | ☑ | [08 · Provider framework](08-providers.md) | [02](02-storage.md) · [06](06-dashboard.md) | Connect multiple accounts through a stable capability contract. |
-| ☑ | [09 · GitHub adapter](09-github.md) | [08](08-providers.md) | Catalog user, collaborator and organization repositories with explicit visibility. |
-| ☑ | [10 · GitLab adapter](10-gitlab.md) | [08](08-providers.md) | Support GitLab.com and explicitly configured self-managed hosts with nested namespaces. |
+| ☑ | [09 · GitHub adapter](09-github.md) | [08](08-providers.md) | Catalog user, collaborator and organization repositories with explicit visibility. Rename-alias preservation not implemented (see evidence). |
+| ☑ | [10 · GitLab adapter](10-gitlab.md) | [08](08-providers.md) | Support GitLab.com and explicitly configured self-managed hosts with nested namespaces. Namespace ID and pagination-incomplete status not implemented (see evidence). |
 | ☑ | [11 · Reconciliation](11-matching.md) | [07](07-organization.md) · [09](09-github.md) · [10](10-gitlab.md) | Show where each repository lives without merging unrelated work. |
 | ☑ | [12 · Operation journal and sync](12-actions.md) | [07](07-organization.md) | Make every external action traceable and prevent silent merges. |
-| ☑ | [13 · Clone and recovery](13-clone.md) | [11](11-matching.md) · [12](12-actions.md) | Bring remote-only projects onto disk without overwriting existing work. |
-| ☑ | [14 · Commit and push](14-writes.md) | [12](12-actions.md) | Review exactly what will be committed and sent, including earlier unpushed commits. |
-| ☑ | [15 · Folder onboarding and private publication](15-publish.md) | [13](13-clone.md) · [14](14-writes.md) | Convert a selected plain folder into a reviewed private repository on either provider. |
-| ☑ | [16 · Bulk operations](16-batch.md) | [13](13-clone.md) · [15](15-publish.md) | Apply a reviewed operation to a frozen set of repositories with partial recovery. |
+| ⚠ | [13 · Clone and recovery](13-clone.md) | [11](11-matching.md) · [12](12-actions.md) | **Destination planning only.** No `GitOperation::Clone` exists anywhere — the app cannot actually clone a repository. |
+| ⚠ | [14 · Commit and push](14-writes.md) | [12](12-actions.md) | **No review gate.** `ReviewStore` (stale-index protection) exists but is never called; commit has no partial-stage/unrelated-staged-content checks; push never inspects outgoing history for secrets. |
+| ⚠ | [15 · Folder onboarding and private publication](15-publish.md) | [13](13-clone.md) · [14](14-writes.md) | **Primitives only, not orchestrated.** Local-folder init and provider repo creation both work in isolation; nothing connects them into a publish flow. Blocked on plan 14's missing review gate. |
+| ⚠ | [16 · Bulk operations](16-batch.md) | [13](13-clone.md) · [15](15-publish.md) | **Preview only.** `preview_bulk_operation` works and is tested; there is no execution layer (batch IDs, progress, cancellation, reconciliation) despite plan 21's scheduler now providing the primitives it would need. |
 | ☑ | [17 · Read-only MCP](17-mcp.md) | [06](06-dashboard.md) · [11](11-matching.md) | Let Claude Code query approved projects with the desktop closed. |
-| ☑ | [18 · Search and reports](18-insights.md) | [07](07-organization.md) · [12](12-actions.md) | Find code across selected local copies and explain project activity. |
-| ☑ | [19 · Release and updates](19-release.md) | [16](16-batch.md) · [17](17-mcp.md) · [18](18-insights.md) | Install, upgrade and recover a Windows build with reproducible evidence. |
-| ☑ | [20 · Desktop UI/UX redesign](20-ui-ux-redesign.md) | [06](06-dashboard.md) · [19](19-release.md) | Polished Windows-native dark dashboard (Tailwind, lucide icons, native folder picker, full nav views). |
+| ⚠ | [18 · Search and reports](18-insights.md) | [07](07-organization.md) · [12](12-actions.md) | **Search cannot run** (argv-building only, no execution). The report backend is solid and tested, but the shipped Activity view bypasses it with a separate, unverified TypeScript computation. |
+| ☑ | [19 · Release and updates](19-release.md) | [16](16-batch.md) · [17](17-mcp.md) · [18](18-insights.md) | Install, upgrade and recover a Windows build with reproducible evidence. **Note:** this plan's own exit gate was recorded before 13/14/15/16/18 were found incomplete (see 2026-12-09 correction in `docs/evidence/19.md`); the *release mechanics* (build, sign-free installer, checksums) this plan actually verifies are still accurate. |
+| ☑ | [20 · Desktop UI/UX redesign](20-ui-ux-redesign.md) | [06](06-dashboard.md) · [19](19-release.md) | Polished Windows-native dark dashboard (Tailwind, lucide icons, native folder picker, full nav views). Workspaces/Collections and Code Search views not built (see evidence). |
 | ☑ | [21 · Operation scheduler wiring](21-async-scheduler.md) | [06](06-dashboard.md) · [12](12-actions.md) | Every mutation and batch fetch/refresh is scheduler-bounded, lock-released during Git subprocess calls, and really cancellable. |
 | ☑ | [22 · Provider HTTP transport, credentials, MCP isolation](22-provider-http-credentials.md) | [08](08-providers.md) · [06](06-dashboard.md) · [17](17-mcp.md) | Provider connect uses the real HTTPS adapters (no `curl.exe`), tokens are readable back, and the MCP binary is verifiably provider-free. |
+| ☑ | [23 · Repository and evidence hygiene](23-repo-evidence-hygiene.md) | None | `SpiderGit.rar` untracked, a large repository's status no longer hard-fails as "corrupt," and plans 09/10/13/14/15/16/18 have real, honest evidence (five corrected from ☑ to ⚠ above). |
 
 ## Working builds
 
 - [x] **Local inventory** 01–06. Inspect real repositories without network access.
 - [x] **Organized portfolio** 07–11. Connect providers, reconcile and organize copies. Plans 09 and 10 share the contract in 08.
-- [x] **Controlled changes** 12–16. Plan 12 can start after 07. Plan 14 can proceed independently of the provider adapters.
-- [x] **Agent and reporting** 17–18. MCP can start after reconciliation. Reports need local history and sync evidence.
-- [x] **Distribution** 19. Verify the complete upgrade and recovery path.
+- [ ] **Controlled changes** 12–16. Plan 12 can start after 07. Plan 14 can proceed independently of the provider adapters. **Corrected 2026-12-09: 13/14/15/16 are ⚠, not done — see above.**
+- [ ] **Agent and reporting** 17–18. MCP can start after reconciliation. Reports need local history and sync evidence. **Corrected 2026-12-09: 18 is ⚠ — search cannot run; the shipped report view doesn't use the tested backend.**
+- [x] **Distribution** 19. Verify the complete upgrade and recovery path. (The release-mechanics verification itself holds; see the plan 19 note above.)
 
 Each working build gets a local install smoke test and evidence record. Tagging, signing with production keys and publishing require an explicit release decision.

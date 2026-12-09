@@ -63,6 +63,13 @@ pub struct RunOutput {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub exit_code: Option<i32>,
+    /// True when `stdout` was cut off at `RunConfig::max_stdout_bytes`. Not an error: the bytes
+    /// present are still valid up to the cut point, and parsers are expected to degrade
+    /// gracefully (e.g. `parse_status_porcelain_v2_z` marks `complete: false`) rather than treat
+    /// this as corrupt data.
+    pub stdout_truncated: bool,
+    /// Same as `stdout_truncated`, for `stderr` at `RunConfig::max_stderr_bytes`.
+    pub stderr_truncated: bool,
 }
 
 #[derive(Debug, Error)]
@@ -75,8 +82,6 @@ pub enum RunError {
     TimedOut,
     #[error("Operation was cancelled")]
     Cancelled,
-    #[error("Process output exceeded safety bound ({limit} bytes)")]
-    OutputTruncated { limit: usize },
     #[error("Failed to launch process")]
     SpawnFailed,
 }
@@ -98,9 +103,6 @@ impl RunError {
             Self::GitMissing => IpcError::new(IpcErrorCode::Unavailable, self.to_string(), true),
             Self::TimedOut => IpcError::new(IpcErrorCode::Timeout, self.to_string(), true),
             Self::Cancelled => IpcError::new(IpcErrorCode::Cancelled, self.to_string(), false),
-            Self::OutputTruncated { .. } => {
-                IpcError::new(IpcErrorCode::Corrupt, self.to_string(), false)
-            }
             Self::SpawnFailed => IpcError::new(IpcErrorCode::Internal, self.to_string(), true),
         }
     }
@@ -241,24 +243,20 @@ pub fn run_process_bounded(
         }
     };
 
-    let (stdout, out_truncated) = out_handle.join().unwrap_or_else(|_| (Vec::new(), true));
-    let (stderr, err_truncated) = err_handle.join().unwrap_or_else(|_| (Vec::new(), true));
+    let (stdout, stdout_truncated) = out_handle.join().unwrap_or_else(|_| (Vec::new(), true));
+    let (stderr, stderr_truncated) = err_handle.join().unwrap_or_else(|_| (Vec::new(), true));
 
-    if out_truncated {
-        return Err(RunError::OutputTruncated {
-            limit: config.max_stdout_bytes,
-        });
-    }
-    if err_truncated {
-        return Err(RunError::OutputTruncated {
-            limit: config.max_stderr_bytes,
-        });
-    }
-
+    // Truncation is reported, not treated as failure: the bytes up to the safety bound are still
+    // valid and useful (e.g. the porcelain-v2 parser already degrades a cut-off trailing record
+    // into `complete: false` rather than garbage), so a genuinely large repository stays
+    // readable instead of becoming permanently "corrupt" the moment its output crosses a fixed
+    // byte limit. Callers that need the full, untruncated output can check the flags.
     Ok(RunOutput {
         stdout,
         stderr,
         exit_code: exit_status.code(),
+        stdout_truncated,
+        stderr_truncated,
     })
 }
 
@@ -429,21 +427,24 @@ mod tests {
         assert!(String::from_utf8_lossy(&out.stdout).contains("hello-out"));
         assert!(String::from_utf8_lossy(&out.stderr).contains("hello-err"));
 
-        // 2. Oversized output returns OutputTruncated, never clean success.
+        // 2. Oversized output is reported via `stdout_truncated`, not a hard failure: the bytes
+        // up to the bound are still returned, capped exactly at the configured limit.
         let tiny_cfg = RunConfig {
             timeout: Duration::from_secs(5),
             max_stdout_bytes: 4,
             max_stderr_bytes: 1024,
         };
-        let err = run_process_bounded(
+        let truncated_out = run_process_bounded(
             &cmd_exe,
             &["/C".to_string(), "echo 0123456789".to_string()],
             &cwd,
             &tiny_cfg,
             &CancelToken::new(),
         )
-        .unwrap_err();
-        assert!(matches!(err, RunError::OutputTruncated { limit: 4 }));
+        .expect("oversized output is a successful, truncated result");
+        assert!(truncated_out.stdout_truncated);
+        assert!(!truncated_out.stderr_truncated);
+        assert_eq!(truncated_out.stdout.len(), 4);
 
         // 3. Timeout kills process and sleeping descendant via Job Object.
         let fast_timeout = RunConfig {

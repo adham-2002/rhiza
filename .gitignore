@@ -13,3 +13,6 @@ coverage/
 .env.*
 .DS_Store
 Thumbs.db
+*.rar
+*.zip
+*.7z
