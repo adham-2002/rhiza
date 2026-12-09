@@ -1,6 +1,7 @@
 pub mod commands;
 
 use spidergit_application::LocalInventoryService;
+use spidergit_application::writes::ReviewStore;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::Manager;
@@ -19,6 +20,7 @@ fn default_catalog_path() -> PathBuf {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let scheduler = spidergit_application::new_shared_scheduler();
+    let review_store = Arc::new(ReviewStore::default());
     let inventory = Arc::new(
         LocalInventoryService::open(&default_catalog_path())
             .expect("failed to initialize SpiderGit catalog"),
@@ -34,6 +36,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(scheduler)
+        .manage(review_store)
         .manage(inventory)
         .invoke_handler(tauri::generate_handler![
             commands::health::health,
@@ -51,7 +54,8 @@ pub fn run() {
             commands::dashboard::refresh_all_checkouts,
             commands::dashboard::fetch_item,
             commands::dashboard::fetch_all_checkouts,
-            commands::dashboard::stage_and_commit,
+            commands::dashboard::preview_commit,
+            commands::dashboard::confirm_commit,
             commands::dashboard::pull_fast_forward,
             commands::dashboard::push_current_branch,
             commands::dashboard::get_checkout_detail,

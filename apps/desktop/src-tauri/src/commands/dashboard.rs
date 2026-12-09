@@ -1,5 +1,8 @@
+use spidergit_application::writes::ReviewStore;
 use spidergit_application::{LocalInventoryService, OperationScheduler};
-use spidergit_domain::{CheckoutDetail, DashboardSnapshot, IpcError, WeeklyActivityReport};
+use spidergit_domain::{
+    CheckoutDetail, CommitPreview, DashboardSnapshot, IpcError, WeeklyActivityReport,
+};
 use std::sync::Arc;
 use tauri::State;
 
@@ -123,15 +126,45 @@ pub fn fetch_all_checkouts(
 }
 
 #[tauri::command]
-pub fn stage_and_commit(
+pub fn preview_commit(
     inventory: State<'_, Arc<LocalInventoryService>>,
+    review_store: State<'_, Arc<ReviewStore>>,
     scheduler: State<'_, Arc<OperationScheduler>>,
     item_id: String,
     paths: Vec<String>,
     message: String,
+) -> Result<CommitPreview, IpcError> {
+    let cancel = scheduler.register_job_token(&item_id);
+    inventory.preview_commit(
+        &item_id,
+        &paths,
+        &message,
+        &review_store,
+        &scheduler,
+        &cancel,
+    )
+}
+
+#[tauri::command]
+pub fn confirm_commit(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    review_store: State<'_, Arc<ReviewStore>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
+    item_id: String,
+    review_id: String,
+    paths: Vec<String>,
+    message: String,
 ) -> Result<DashboardSnapshot, IpcError> {
     let cancel = scheduler.register_job_token(&item_id);
-    inventory.stage_and_commit(&item_id, &paths, &message, &scheduler, &cancel)
+    inventory.confirm_commit(
+        &item_id,
+        &review_id,
+        &paths,
+        &message,
+        &review_store,
+        &scheduler,
+        &cancel,
+    )
 }
 
 #[tauri::command]

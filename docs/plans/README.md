@@ -23,7 +23,7 @@ the code path the app actually runs. See each plan's `docs/evidence/NN.md` for t
 | ☑ | [11 · Reconciliation](11-matching.md) | [07](07-organization.md) · [09](09-github.md) · [10](10-gitlab.md) | Show where each repository lives without merging unrelated work. |
 | ☑ | [12 · Operation journal and sync](12-actions.md) | [07](07-organization.md) | Make every external action traceable and prevent silent merges. |
 | ⚠ | [13 · Clone and recovery](13-clone.md) | [11](11-matching.md) · [12](12-actions.md) | **Destination planning only.** No `GitOperation::Clone` exists anywhere — the app cannot actually clone a repository. |
-| ⚠ | [14 · Commit and push](14-writes.md) | [12](12-actions.md) | **No review gate.** `ReviewStore` (stale-index protection) exists but is never called; commit has no partial-stage/unrelated-staged-content checks; push never inspects outgoing history for secrets. |
+| ⚠ | [14 · Commit and push](14-writes.md) | [12](12-actions.md) | **Review gate now real (plan 25):** `ReviewStore` is wired, partial-stage/unrelated-staged-content is rejected, push scans outgoing history for secrets. Still open: explicit push ref/OID resolution, a visible diff-preview UI. |
 | ⚠ | [15 · Folder onboarding and private publication](15-publish.md) | [13](13-clone.md) · [14](14-writes.md) | **Primitives only, not orchestrated.** Local-folder init and provider repo creation both work in isolation; nothing connects them into a publish flow. Blocked on plan 14's missing review gate. |
 | ⚠ | [16 · Bulk operations](16-batch.md) | [13](13-clone.md) · [15](15-publish.md) | **Preview only.** `preview_bulk_operation` works and is tested; there is no execution layer (batch IDs, progress, cancellation, reconciliation) despite plan 21's scheduler now providing the primitives it would need. |
 | ☑ | [17 · Read-only MCP](17-mcp.md) | [06](06-dashboard.md) · [11](11-matching.md) | Let Claude Code query approved projects with the desktop closed. |
@@ -34,6 +34,7 @@ the code path the app actually runs. See each plan's `docs/evidence/NN.md` for t
 | ☑ | [22 · Provider HTTP transport, credentials, MCP isolation](22-provider-http-credentials.md) | [08](08-providers.md) · [06](06-dashboard.md) · [17](17-mcp.md) | Provider connect uses the real HTTPS adapters (no `curl.exe`), tokens are readable back, and the MCP binary is verifiably provider-free. |
 | ☑ | [23 · Repository and evidence hygiene](23-repo-evidence-hygiene.md) | None | `SpiderGit.rar` untracked, a large repository's status no longer hard-fails as "corrupt," and plans 09/10/13/14/15/16/18 have real, honest evidence (five corrected from ☑ to ⚠ above). |
 | ☑ | [24 · TanStack Query adoption and a real weekly report](24-frontend-architecture.md) | [06](06-dashboard.md) · [18](18-insights.md) | `App.tsx` actually uses its TanStack Query dependency for the dashboard snapshot; plan 18.2's weekly report is now reachable via a real **Export report** button backed by real commit history. |
+| ☑ | [25 · Review-gated commit and secret-scanned push](25-commit-review-gate.md) | [12](12-actions.md) · [14](14-writes.md) | `ReviewStore` is genuinely called; partial-stage and unrelated-staged content are rejected before anything is staged; push scans every outgoing commit's own patch for secrets. |
 
 ## Working builds
 

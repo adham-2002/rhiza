@@ -59,6 +59,7 @@ import {
 import {
   cancelJob,
   checkHealth,
+  confirmCommit,
   connectProviderAccount,
   createWorkspace,
   detachRoot,
@@ -69,12 +70,12 @@ import {
   getDashboardSnapshot,
   normalizeIpcError,
   openInLauncher,
+  previewCommit,
   pullFastForward,
   pushCurrentBranch,
   refreshAllCheckouts,
   registerAndScanRoot,
   saveItemAnnotation,
-  stageAndCommit,
   switchWorkspace,
   trustItemAndScan,
   trustRootAndScan,
@@ -2747,7 +2748,10 @@ function AppContent({
                           const paths = [...selectedPaths];
                           void runMutation(
                             "Committing…",
-                            () => stageAndCommit(selectedRow.id, paths, msg),
+                            () =>
+                              previewCommit(selectedRow.id, paths, msg).then((preview) =>
+                                confirmCommit(selectedRow.id, preview.reviewId, paths, msg),
+                              ),
                             "Committed changes (secret review passed).",
                           ).then(() => {
                             setCommitMsg("");

@@ -2,10 +2,11 @@ use crate::discovery::{
     DiscoveryServiceError, detach_root, register_root_checked, scan_and_persist_root,
 };
 use crate::scheduler::OperationScheduler;
+use crate::writes::{ReviewStore, WriteReviewFingerprint};
 use spidergit_domain::{
-    AnnotationTargetKind, CheckoutDetail, CheckoutStatus, DashboardSnapshot, InventoryRow,
-    IpcError, IpcErrorCode, LocalItemKind, ProviderAccountSummary, ProviderKind, RootSummary,
-    TrustState, WeeklyActivityReport, WorkspaceSummary,
+    AnnotationTargetKind, CheckoutDetail, CheckoutStatus, CommitPreview, DashboardSnapshot,
+    InventoryRow, IpcError, IpcErrorCode, LocalItemKind, ProviderAccountSummary, ProviderKind,
+    RootSummary, TrustState, WeeklyActivityReport, WorkspaceSummary,
 };
 use spidergit_git::operation::GitOperation;
 use spidergit_git::parsers::parse_log_bytes;
@@ -19,6 +20,7 @@ use spidergit_git::{
 };
 use spidergit_storage::Catalog;
 use spidergit_storage::journal::ActionState;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -535,11 +537,137 @@ impl LocalInventoryService {
     }
 
     /// Stages explicit literal paths, runs secret review, and commits with the provided message.
-    pub fn stage_and_commit(
+    /// Reviews a proposed commit before any mutation: rejects already-staged content outside
+    /// the selection and selected files with both staged and unstaged changes (whole-file
+    /// staging would silently clobber the unstaged part), then issues a short-lived,
+    /// single-use review bound to the current HEAD, index tree, and message. `confirm_commit`
+    /// must be called with the returned `review_id` before anything actually changes on disk.
+    pub fn preview_commit(
         &self,
         item_id: &str,
         paths: &[String],
         message: &str,
+        review_store: &ReviewStore,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<CommitPreview, IpcError> {
+        let msg = message.trim();
+        if msg.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Commit message cannot be empty.",
+                false,
+            ));
+        }
+        if paths.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Select at least one changed file to commit.",
+                false,
+            ));
+        }
+
+        let registry = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            build_target_registry(&catalog)?
+        };
+        let checkout_dir = registry
+            .verify_for_execution(item_id)
+            .map_err(|e| IpcError::new(IpcErrorCode::Denied, e.to_string(), false))?;
+
+        let status = scheduler
+            .run_read(item_id, "status", cancel, |c| {
+                inspect_checkout_status(&registry, item_id, c)
+            })
+            .map_err(|e| e.to_ipc_error())?
+            .ok_or_else(|| {
+                IpcError::new(
+                    IpcErrorCode::Unavailable,
+                    "An equivalent status read was already in flight; try again.",
+                    true,
+                )
+            })?;
+
+        let selected: HashSet<&str> = paths.iter().map(String::as_str).collect();
+        let unrelated_staged: Vec<&str> = status
+            .entries
+            .iter()
+            .filter(|e| e.staged.is_some() && !selected.contains(e.path.as_str()))
+            .map(|e| e.path.as_str())
+            .collect();
+        if !unrelated_staged.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::Denied,
+                format!(
+                    "{} already-staged file(s) are outside this selection ({}); review or unstage them before committing.",
+                    unrelated_staged.len(),
+                    unrelated_staged.join(", ")
+                ),
+                false,
+            ));
+        }
+        let partially_staged: Vec<&str> = status
+            .entries
+            .iter()
+            .filter(|e| {
+                selected.contains(e.path.as_str()) && e.staged.is_some() && e.unstaged.is_some()
+            })
+            .map(|e| e.path.as_str())
+            .collect();
+        if !partially_staged.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::Denied,
+                format!(
+                    "{} selected file(s) have both staged and unstaged changes ({}); whole-file staging would silently drop the unstaged part. Stage the whole file yourself first, or split the selection.",
+                    partially_staged.len(),
+                    partially_staged.join(", ")
+                ),
+                false,
+            ));
+        }
+
+        let git_bin = resolve_trusted_git(&checkout_dir, None).map_err(|e| e.to_ipc_error())?;
+        let cfg = RunConfig {
+            timeout: Duration::from_secs(30),
+            ..RunConfig::default()
+        };
+        let fingerprint = compute_write_fingerprint(
+            &git_bin,
+            &checkout_dir,
+            "commit",
+            item_id,
+            msg,
+            &cfg,
+            cancel,
+        )?;
+
+        let review_id = format!(
+            "review-{item_id}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        review_store.issue(review_id.clone(), fingerprint, Duration::from_secs(300));
+
+        Ok(CommitPreview {
+            review_id,
+            staged_paths: paths.to_vec(),
+        })
+    }
+
+    /// Stages and commits exactly the files reviewed by a prior `preview_commit`, consuming its
+    /// single-use review: any change to HEAD, the index, or the message since the preview fails
+    /// with `StaleReview` rather than silently committing something different from what was
+    /// reviewed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn confirm_commit(
+        &self,
+        item_id: &str,
+        review_id: &str,
+        paths: &[String],
+        message: &str,
+        review_store: &ReviewStore,
         scheduler: &OperationScheduler,
         cancel: &CancelToken,
     ) -> Result<DashboardSnapshot, IpcError> {
@@ -559,6 +687,22 @@ impl LocalInventoryService {
         let checkout_dir = registry
             .verify_for_execution(item_id)
             .map_err(|e| IpcError::new(IpcErrorCode::Denied, e.to_string(), false))?;
+        let git_bin = resolve_trusted_git(&checkout_dir, None).map_err(|e| e.to_ipc_error())?;
+        let cfg = RunConfig {
+            timeout: Duration::from_secs(30),
+            ..RunConfig::default()
+        };
+
+        let current_fingerprint = compute_write_fingerprint(
+            &git_bin,
+            &checkout_dir,
+            "commit",
+            item_id,
+            msg,
+            &cfg,
+            cancel,
+        )?;
+        review_store.consume_and_verify(review_id, &current_fingerprint)?;
 
         // Secret review on selected files before staging/committing. A path that cannot be read
         // as a regular file (deleted, a directory, permission-denied, too large) is denied rather
@@ -587,11 +731,6 @@ impl LocalInventoryService {
             }
         }
 
-        let git_bin = resolve_trusted_git(&checkout_dir, None).map_err(|e| e.to_ipc_error())?;
-        let cfg = RunConfig {
-            timeout: Duration::from_secs(30),
-            ..RunConfig::default()
-        };
         let lock_key = scheduler_lock_key(&registry, item_id);
 
         let outcome = scheduler
@@ -710,6 +849,23 @@ impl LocalInventoryService {
             timeout: Duration::from_secs(60),
             ..RunConfig::default()
         };
+
+        // Inspect every outgoing commit's own patch (not just the net diff — a secret added in
+        // one outgoing commit and removed in the next would be invisible to a plain diff but
+        // still ends up published) before anything leaves this machine.
+        if let Some(hit) = scan_outgoing_history_for_secrets(&git_bin, &checkout_dir, &cfg, cancel)
+            .map_err(|e| e.to_ipc_error())?
+        {
+            return Err(IpcError::new(
+                IpcErrorCode::Denied,
+                format!(
+                    "Push blocked by secret review ({} found in outgoing history). Rewrite history to remove it before pushing.",
+                    hit.rule
+                ),
+                false,
+            ));
+        }
+
         let lock_key = scheduler_lock_key(&registry, item_id);
         let out = scheduler
             .run_action(OperationClass::Push, &lock_key, cancel, |c| {
@@ -1004,6 +1160,122 @@ fn scheduler_lock_key(registry: &TargetRegistry, item_id: &str) -> String {
 enum RefreshOutcome {
     Success { elapsed_ms: i64, json: String },
     Error { code: String, message: String },
+}
+
+/// A deterministic, non-cryptographic digest used only to detect whether a commit message
+/// changed between `preview_commit` and `confirm_commit` — not a security boundary, so a fast
+/// standard-library hash is sufficient (the `ReviewStore` fingerprint it feeds already rejects
+/// any change to HEAD or the index tree on its own).
+fn message_digest(message: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    message.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Snapshots the current HEAD commit (or `"unborn"` if the branch has no commits yet) and the
+/// current index's tree object (via `git write-tree`, which never mutates anything) into a
+/// `WriteReviewFingerprint` so a later `confirm_commit` can detect any change since review.
+fn compute_write_fingerprint(
+    git_bin: &Path,
+    checkout_dir: &Path,
+    operation: &str,
+    target_id: &str,
+    message: &str,
+    cfg: &RunConfig,
+    cancel: &CancelToken,
+) -> Result<WriteReviewFingerprint, IpcError> {
+    let head_out = run_process_bounded(
+        git_bin,
+        &[
+            "rev-parse".to_string(),
+            "--verify".to_string(),
+            "-q".to_string(),
+            "HEAD".to_string(),
+        ],
+        checkout_dir,
+        cfg,
+        cancel,
+    )
+    .map_err(|e| e.to_ipc_error())?;
+    let head_oid = if head_out.exit_code == Some(0) {
+        String::from_utf8_lossy(&head_out.stdout).trim().to_string()
+    } else {
+        "unborn".to_string()
+    };
+
+    let tree_out = run_process_bounded(
+        git_bin,
+        &["write-tree".to_string()],
+        checkout_dir,
+        cfg,
+        cancel,
+    )
+    .map_err(|e| e.to_ipc_error())?;
+    if tree_out.exit_code != Some(0) {
+        return Err(IpcError::new(
+            IpcErrorCode::Internal,
+            "Failed to snapshot the current index state.",
+            false,
+        ));
+    }
+    let index_tree = String::from_utf8_lossy(&tree_out.stdout).trim().to_string();
+
+    Ok(WriteReviewFingerprint {
+        operation: operation.to_string(),
+        target_id: target_id.to_string(),
+        head_oid,
+        index_tree,
+        message_digest: message_digest(message),
+    })
+}
+
+/// Scans every outgoing commit's own patch for secrets before a push leaves this machine.
+/// Uses `git log -p <upstream>..HEAD` — each commit's *own* patch, not `git diff`'s net result —
+/// so a secret introduced in one outgoing commit and removed in a later one is still caught even
+/// though the net diff between upstream and HEAD would show no change for that content. Falls
+/// back to the last 50 commits' patches when no upstream is configured (first publication of a
+/// branch), since there is nothing to diff against yet.
+fn scan_outgoing_history_for_secrets(
+    git_bin: &Path,
+    checkout_dir: &Path,
+    cfg: &RunConfig,
+    cancel: &CancelToken,
+) -> Result<Option<spidergit_git::secrets::SecretFinding>, RunError> {
+    let upstream_out = run_process_bounded(
+        git_bin,
+        &[
+            "rev-parse".to_string(),
+            "--abbrev-ref".to_string(),
+            "--symbolic-full-name".to_string(),
+            "@{u}".to_string(),
+        ],
+        checkout_dir,
+        cfg,
+        cancel,
+    )?;
+
+    let log_args = if upstream_out.exit_code == Some(0) {
+        let upstream = String::from_utf8_lossy(&upstream_out.stdout)
+            .trim()
+            .to_string();
+        vec![
+            "log".to_string(),
+            "-p".to_string(),
+            format!("{upstream}..HEAD"),
+        ]
+    } else {
+        vec![
+            "log".to_string(),
+            "-p".to_string(),
+            "-50".to_string(),
+            "HEAD".to_string(),
+        ]
+    };
+
+    let log_out = run_process_bounded(git_bin, &log_args, checkout_dir, cfg, cancel)?;
+    let findings = scan_content_for_secrets("outgoing-history", &log_out.stdout);
+    Ok(findings.into_iter().next())
 }
 
 /// Result of a `git add` + `git commit` attempt, reported outside the scheduler closure so the
@@ -2117,5 +2389,217 @@ mod tests {
         assert_eq!(normalize_remote_to_https(""), None);
         assert_eq!(normalize_remote_to_https("not a url at all"), None);
         assert_eq!(normalize_remote_to_https("git@host:"), None);
+    }
+
+    fn run_git_in(repo: &Path, args: &[&str]) {
+        let st = Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+            .status()
+            .expect("git cmd");
+        assert!(st.success(), "git {args:?} failed");
+    }
+
+    fn setup_single_checkout_service(root: &Path) -> (LocalInventoryService, String) {
+        init_repo_with_one_commit(root);
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let item_id = {
+            let catalog = service.catalog.lock().expect("catalog lock");
+            let ws_id = service.current_workspace();
+            let root_id = catalog
+                .register_root(
+                    &ws_id,
+                    &root.to_string_lossy(),
+                    &root.to_string_lossy(),
+                    "fixture-key",
+                    3,
+                )
+                .expect("register root");
+            catalog
+                .upsert_local_item(
+                    &root_id,
+                    None,
+                    &root.to_string_lossy(),
+                    &root.to_string_lossy(),
+                    None,
+                    LocalItemKind::Checkout,
+                    TrustState::Trusted,
+                    1,
+                )
+                .expect("register local item")
+        };
+        (service, item_id)
+    }
+
+    /// Full round trip of the review gate added to close the gap recorded in
+    /// `docs/evidence/14.md`: a preview must be reviewed and confirmed, and the commit it
+    /// produces is real (verified via `git log`), not a no-op.
+    #[test]
+    fn preview_then_confirm_commit_round_trip_actually_commits() {
+        let root = temp_dir("review-happy-path");
+        let (service, item_id) = setup_single_checkout_service(&root);
+        std::fs::write(root.join("new.txt"), "content\n").expect("write new file");
+
+        let review_store = ReviewStore::default();
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+
+        let preview = service
+            .preview_commit(
+                &item_id,
+                &["new.txt".to_string()],
+                "add new file",
+                &review_store,
+                &scheduler,
+                &cancel,
+            )
+            .expect("preview succeeds");
+
+        service
+            .confirm_commit(
+                &item_id,
+                &preview.review_id,
+                &["new.txt".to_string()],
+                "add new file",
+                &review_store,
+                &scheduler,
+                &cancel,
+            )
+            .expect("confirm succeeds");
+
+        let log = Command::new("git")
+            .args(["log", "--oneline", "-1"])
+            .current_dir(&root)
+            .output()
+            .expect("git log");
+        assert!(String::from_utf8_lossy(&log.stdout).contains("add new file"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preview_commit_rejects_unrelated_staged_and_partially_staged_files() {
+        let root = temp_dir("review-conflicts");
+        let (service, item_id) = setup_single_checkout_service(&root);
+
+        // Unrelated staged content: staged but not part of this selection.
+        std::fs::write(root.join("unrelated.txt"), "x\n").expect("write");
+        run_git_in(&root, &["add", "unrelated.txt"]);
+
+        let review_store = ReviewStore::default();
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+
+        let err = service
+            .preview_commit(
+                &item_id,
+                &["selected.txt".to_string()],
+                "msg",
+                &review_store,
+                &scheduler,
+                &cancel,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::Denied);
+        assert!(err.safe_message.contains("outside this selection"));
+
+        run_git_in(&root, &["reset"]);
+
+        // Partially staged: same file has both staged and unstaged changes.
+        std::fs::write(root.join("hello.txt"), "staged change\n").expect("write");
+        run_git_in(&root, &["add", "hello.txt"]);
+        std::fs::write(root.join("hello.txt"), "staged change\nplus unstaged\n")
+            .expect("write more");
+
+        let err = service
+            .preview_commit(
+                &item_id,
+                &["hello.txt".to_string()],
+                "msg",
+                &review_store,
+                &scheduler,
+                &cancel,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::Denied);
+        assert!(err.safe_message.contains("both staged and unstaged"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn confirm_commit_rejects_a_stale_review_after_head_changes() {
+        let root = temp_dir("review-stale");
+        let (service, item_id) = setup_single_checkout_service(&root);
+        std::fs::write(root.join("new.txt"), "content\n").expect("write new file");
+
+        let review_store = ReviewStore::default();
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+
+        let preview = service
+            .preview_commit(
+                &item_id,
+                &["new.txt".to_string()],
+                "add new file",
+                &review_store,
+                &scheduler,
+                &cancel,
+            )
+            .expect("preview succeeds");
+
+        // HEAD moves out from under the review (e.g. another process committed in the meantime).
+        std::fs::write(root.join("sneaky.txt"), "x\n").expect("write");
+        run_git_in(&root, &["add", "sneaky.txt"]);
+        run_git_in(&root, &["commit", "-m", "unrelated external commit"]);
+
+        let err = service
+            .confirm_commit(
+                &item_id,
+                &preview.review_id,
+                &["new.txt".to_string()],
+                "add new file",
+                &review_store,
+                &scheduler,
+                &cancel,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::StaleReview);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn push_history_scan_catches_a_secret_introduced_then_removed_in_a_later_commit() {
+        // Matches plan 14.3's named scenario exactly: a secret in an early outgoing commit,
+        // removed in the next. A plain `git diff` of the net range would show no change for
+        // that content; `git log -p` (per-commit patches) still catches it.
+        let root = temp_dir("push-history-scan");
+        init_repo_with_one_commit(&root);
+        std::fs::write(
+            root.join("config.txt"),
+            "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789\n",
+        )
+        .expect("write secret");
+        run_git_in(&root, &["add", "config.txt"]);
+        run_git_in(&root, &["commit", "-m", "add config with secret"]);
+        std::fs::write(root.join("config.txt"), "token=REDACTED\n").expect("remove secret");
+        run_git_in(&root, &["add", "config.txt"]);
+        run_git_in(&root, &["commit", "-m", "redact secret"]);
+
+        let git_bin = resolve_trusted_git(&root, None).expect("resolve git");
+        let cfg = RunConfig::default();
+        let cancel = CancelToken::new();
+        let finding = scan_outgoing_history_for_secrets(&git_bin, &root, &cfg, &cancel)
+            .expect("scan succeeds")
+            .expect("secret is found in history even though the net diff has none");
+        assert_eq!(finding.rule, "github_pat");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

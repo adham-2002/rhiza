@@ -1,4 +1,5 @@
 pub mod batch;
+pub mod commit_review;
 pub mod dashboard;
 pub mod discovery;
 pub mod error;
@@ -10,6 +11,7 @@ pub mod remote_key;
 pub mod report;
 pub mod status;
 
+pub use commit_review::CommitPreview;
 pub use dashboard::{
     DashboardSnapshot, InventoryRow, ProviderAccountSummary, RootSummary, WorkspaceSummary,
 };
@@ -99,5 +101,6 @@ mod ts_binding_tests {
         assert_binding_matches::<DashboardSnapshot>("DashboardSnapshot.ts");
         assert_binding_matches::<RepoActivitySummary>("RepoActivitySummary.ts");
         assert_binding_matches::<WeeklyActivityReport>("WeeklyActivityReport.ts");
+        assert_binding_matches::<CommitPreview>("CommitPreview.ts");
     }
 }

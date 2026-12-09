@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { CheckoutDetail } from "./bindings/CheckoutDetail";
+import type { CommitPreview } from "./bindings/CommitPreview";
 import type { DashboardSnapshot } from "./bindings/DashboardSnapshot";
 import type { HealthResponse } from "./bindings/HealthResponse";
 import type { IpcError } from "./bindings/IpcError";
@@ -8,6 +9,7 @@ import type { IpcErrorCode } from "./bindings/IpcErrorCode";
 import type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
 
 export type { CheckoutDetail } from "./bindings/CheckoutDetail";
+export type { CommitPreview } from "./bindings/CommitPreview";
 export type { CheckoutStatus } from "./bindings/CheckoutStatus";
 export type { CommitSummary } from "./bindings/CommitSummary";
 export type { DashboardSnapshot } from "./bindings/DashboardSnapshot";
@@ -245,12 +247,26 @@ export function fetchAllCheckouts(): Promise<DashboardSnapshot> {
   return invokeTyped<DashboardSnapshot>("fetch_all_checkouts");
 }
 
-export function stageAndCommit(
+/** Reviews a proposed commit: rejects already-staged content outside the selection and
+ * partially-staged selected files, then returns a short-lived, single-use `reviewId` that
+ * `confirmCommit` must present. Nothing is staged or committed by this call. */
+export function previewCommit(
   itemId: string,
   paths: string[],
   message: string,
+): Promise<CommitPreview> {
+  return invokeTyped<CommitPreview>("preview_commit", { itemId, paths, message });
+}
+
+/** Stages and commits exactly what a prior `previewCommit` reviewed. Fails with a `staleReview`
+ * error if HEAD, the index, or the message changed since that review. */
+export function confirmCommit(
+  itemId: string,
+  reviewId: string,
+  paths: string[],
+  message: string,
 ): Promise<DashboardSnapshot> {
-  return invokeTyped<DashboardSnapshot>("stage_and_commit", { itemId, paths, message });
+  return invokeTyped<DashboardSnapshot>("confirm_commit", { itemId, reviewId, paths, message });
 }
 
 export function pullFastForward(itemId: string): Promise<DashboardSnapshot> {
