@@ -1087,7 +1087,6 @@ impl LocalInventoryService {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let window_start_epoch = now_epoch - 7 * 24 * 60 * 60;
 
         let cfg = RunConfig {
             timeout: OperationClass::Status.default_timeout(),
@@ -1197,18 +1196,20 @@ impl LocalInventoryService {
             }
         }
 
-        // `build_weekly_report`'s window is half-open [start, end) so a boundary commit belongs
-        // to exactly one interval; passing `now_epoch` itself as `window_end_epoch` would exclude
-        // a commit made in the very same second as this call, which is not "outside the window."
+        // The window is the current local week: Monday at local midnight up to this moment, with
+        // `now_epoch + 1` as the half-open end so a commit made in the very same second as this
+        // call still counts.
+        let (window_start_epoch, window_end_epoch, timezone_label) =
+            crate::report::local_week_window(now_epoch);
         Ok(crate::report::build_weekly_report(
             &roster,
             &commits,
             unavailable_checkouts,
             truncated_checkouts,
             window_start_epoch,
-            now_epoch + 1,
+            window_end_epoch,
             now_epoch,
-            "UTC",
+            &timezone_label,
             incomplete,
         ))
     }

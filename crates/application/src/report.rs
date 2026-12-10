@@ -114,9 +114,66 @@ pub fn build_weekly_report(
     }
 }
 
+/// The local-time week the activity report covers: `[start, end)` in UTC seconds, plus the label
+/// to report it under. `start` is the most recent Monday at local midnight and `end` is the moment
+/// this ran, so a user on Cairo time reads Cairo's week rather than UTC's. The offset comes from
+/// the machine's own timezone; a daylight-saving shift inside the window makes that week 167 or
+/// 169 hours long, which is the honest length of that local week.
+pub fn local_week_window(now_epoch: i64) -> (i64, i64, String) {
+    use chrono::{Datelike, Days, Local, TimeZone};
+    let now = Local
+        .timestamp_opt(now_epoch, 0)
+        .single()
+        .unwrap_or_else(Local::now);
+    let today = now.date_naive();
+    let start_date = today
+        .checked_sub_days(Days::new(u64::from(today.weekday().num_days_from_monday())))
+        .unwrap_or(today);
+    let naive = start_date.and_hms_opt(0, 0, 0).unwrap_or_default();
+    let start = Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|dt| dt.timestamp())
+        .unwrap_or(now_epoch);
+    let label = format!("UTC{}", now.format("%:z"));
+    (start, now_epoch + 1, label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_week_window_starts_at_local_midnight_and_ends_now() {
+        let now = 1_765_200_000;
+        let (start, end, label) = local_week_window(now);
+        assert_eq!(end, now + 1, "the window is half-open at this moment");
+        assert!(start <= now, "the week cannot start after now");
+        assert!(
+            now - start < 7 * 86_400 + 3_600,
+            "a local week is at most seven days plus a daylight-saving shift"
+        );
+        assert!(
+            label.starts_with("UTC"),
+            "label names the offset, got {label}"
+        );
+        assert_eq!(
+            local_week_window(now),
+            (start, end, label.clone()),
+            "the same instant must give the same window"
+        );
+        let offset_secs: i64 = {
+            let sign = if label.as_bytes()[3] == b'-' { -1 } else { 1 };
+            let hours: i64 = label[4..6].parse().unwrap_or(0);
+            let mins: i64 = label[7..9].parse().unwrap_or(0);
+            sign * (hours * 3_600 + mins * 60)
+        };
+        assert_eq!(
+            (start + offset_secs) % 86_400,
+            0,
+            "the window must start at local midnight"
+        );
+    }
 
     #[test]
     fn report_deduplicates_shared_clones_and_flags_inactive_repos() {

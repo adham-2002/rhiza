@@ -23,6 +23,8 @@ ts-rs = "12"
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 rusqlite = { version = "0.43", features = ["bundled", "backup"] }
+# Local-time week boundaries for the activity report; application-only, never domain or git.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 spidergit-domain = { path = "crates/domain" }
 spidergit-git = { path = "crates/git" }
 spidergit-storage = { path = "crates/storage" }
