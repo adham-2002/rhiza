@@ -1,6 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertCircle, Cloud, X } from "lucide-react";
-import type { InventoryRow, ManifestKind, ProviderAccountSummary } from "../../lib/ipc.ts";
+import { previewInitializePlainFolder } from "../../lib/ipc.ts";
+import type {
+  InitPreview,
+  InventoryRow,
+  ManifestKind,
+  ProviderAccountSummary,
+} from "../../lib/ipc.ts";
 
 const MANIFEST_OPTIONS: readonly { value: ManifestKind; label: string }[] = [
   { value: "node", label: "Node.js" },
@@ -38,6 +44,29 @@ export function PublishFormModal({
   const [repoSlug, setRepoSlug] = useState(row.name);
   const [manifest, setManifest] = useState<ManifestKind>("node");
   const [error, setError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<InitPreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  // A plain folder gets initialized as part of publishing, so show what that would do before the
+  // user commits to it. The preview is read-only and re-reads when the project type changes.
+  useEffect(() => {
+    if (!needsInit) return;
+    let cancelled = false;
+    previewInitializePlainFolder(row.id, manifest)
+      .then((result) => {
+        if (cancelled) return;
+        setPreview(result);
+        setPreviewError(null);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setPreview(null);
+        setPreviewError(err instanceof Error ? err.message : "Preview failed.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsInit, manifest, row.id]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -118,6 +147,33 @@ export function PublishFormModal({
                 has no commits, you&apos;ll need to commit via the Changes tab before the actual
                 publish step succeeds.
               </p>
+            )}
+
+            {needsInit && (
+              <div className="sg-text-muted space-y-1 rounded-md border sg-border px-3 py-2 text-xs">
+                {previewError !== null ? (
+                  <p>Could not read a preview: {previewError}</p>
+                ) : preview === null ? (
+                  <p>Reading what initializing would do...</p>
+                ) : (
+                  <>
+                    <p>
+                      Branch <span className="font-mono">{preview.branch}</span>;{" "}
+                      {preview.fileCountCapped
+                        ? `more than ${preview.fileCount}`
+                        : preview.fileCount}{" "}
+                      file{preview.fileCount === 1 ? "" : "s"} would make up the first commit.
+                    </p>
+                    <p>
+                      {preview.gitignoreExists
+                        ? preview.gitignoreMissingLines.length === 0
+                          ? "The existing .gitignore already covers this project type."
+                          : `The existing .gitignore is missing ${preview.gitignoreMissingLines.length} line(s): ${preview.gitignoreMissingLines.join(", ")}`
+                        : ".gitignore will be created from the template."}
+                    </p>
+                  </>
+                )}
+              </div>
             )}
 
             {needsInit && (

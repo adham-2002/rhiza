@@ -1269,7 +1269,7 @@ impl LocalInventoryService {
 
     /// Resolves one registered, trusted checkout's on-disk folder, or a typed error. Shared by
     /// every launcher path so the "is this really a registered directory" check exists once.
-    fn checkout_dir_for(&self, item_id: &str) -> Result<PathBuf, IpcError> {
+    pub(crate) fn checkout_dir_for(&self, item_id: &str) -> Result<PathBuf, IpcError> {
         let path_str: String = {
             let catalog = self.catalog.lock().expect("catalog lock");
             catalog
@@ -3304,6 +3304,69 @@ mod tests {
             )
             .expect_err("a goto template without {line} must be rejected");
         assert_eq!(err.code, IpcErrorCode::InvalidInput);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Plan 15.1's preview step: reports the branch, the ignore-template gap against an existing
+    /// `.gitignore`, and the file count, and initializes nothing.
+    #[test]
+    fn preview_initialize_plain_folder_reports_branch_gitignore_and_file_count() {
+        let root = temp_dir("init-preview");
+        let folder = root.join("plain-app");
+        std::fs::create_dir_all(&folder).expect("create folder");
+        std::fs::write(folder.join("index.js"), "console.log(1)\n").expect("write file");
+        std::fs::write(folder.join(".gitignore"), "custom-rule/\n.env\n").expect("write gitignore");
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+
+        let item_id = {
+            let catalog = service.catalog.lock().expect("catalog lock");
+            let ws_id = service.current_workspace();
+            let root_id = catalog
+                .register_root(
+                    &ws_id,
+                    &root.to_string_lossy(),
+                    &root.to_string_lossy(),
+                    "fixture-key",
+                    3,
+                )
+                .expect("register root");
+            catalog
+                .upsert_local_item(
+                    &root_id,
+                    None,
+                    &folder.to_string_lossy(),
+                    &folder.to_string_lossy(),
+                    None,
+                    LocalItemKind::PlainFolder,
+                    TrustState::Trusted,
+                    1,
+                )
+                .expect("register local item")
+        };
+
+        let preview = service
+            .preview_initialize_plain_folder(&item_id, spidergit_domain::ManifestKind::Node)
+            .expect("preview");
+
+        assert_eq!(preview.branch, "main");
+        assert!(!preview.already_initialized);
+        assert!(preview.gitignore_exists);
+        assert_eq!(
+            preview.gitignore_missing_lines,
+            vec![
+                "node_modules/".to_string(),
+                "dist/".to_string(),
+                ".env.local".to_string(),
+                "*.log".to_string()
+            ]
+        );
+        assert_eq!(preview.file_count, 2, "index.js and .gitignore");
+        assert!(!preview.file_count_capped);
+        assert!(
+            !folder.join(".git").exists(),
+            "a preview must not initialize anything"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

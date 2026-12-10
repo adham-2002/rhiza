@@ -9,6 +9,7 @@ import type { DashboardSnapshot } from "./bindings/DashboardSnapshot";
 import type { HealthResponse } from "./bindings/HealthResponse";
 import type { IpcError } from "./bindings/IpcError";
 import type { IpcErrorCode } from "./bindings/IpcErrorCode";
+import type { InitPreview } from "./bindings/InitPreview";
 import type { LauncherSettings } from "./bindings/LauncherSettings";
 import type { ManifestKind } from "./bindings/ManifestKind";
 import type { SearchResults } from "./bindings/SearchResults";
@@ -29,6 +30,7 @@ export type { HealthResponse } from "./bindings/HealthResponse";
 export type { InventoryRow } from "./bindings/InventoryRow";
 export type { IpcError } from "./bindings/IpcError";
 export type { IpcErrorCode } from "./bindings/IpcErrorCode";
+export type { InitPreview } from "./bindings/InitPreview";
 export type { LauncherSettings } from "./bindings/LauncherSettings";
 export type { ManifestKind } from "./bindings/ManifestKind";
 export type { ProviderAccountSummary } from "./bindings/ProviderAccountSummary";
@@ -280,6 +282,16 @@ export function initializePlainFolder(
   manifest: ManifestKind,
 ): Promise<DashboardSnapshot> {
   return invokeTyped<DashboardSnapshot>("initialize_plain_folder", { itemId, manifest });
+}
+
+/** Read-only preview of what initializing this folder would do: the branch, whether a `.gitignore`
+ * would be written or kept (and which template lines an existing one is missing), and the files
+ * that would make up the first commit. Writes nothing and runs no Git. */
+export function previewInitializePlainFolder(
+  itemId: string,
+  manifest: ManifestKind,
+): Promise<InitPreview> {
+  return invokeTyped<InitPreview>("preview_initialize_plain_folder", { itemId, manifest });
 }
 
 /** Publishes an already-committed checkout as a new private repository on `accountId`'s

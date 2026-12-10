@@ -162,6 +162,42 @@ impl LocalInventoryService {
         build_snapshot(&catalog, &ws_id)
     }
 
+    /// Plan 15.1's "preview init branch and ignore template" step, read-only: reports the branch
+    /// `initialize_plain_folder` would create, whether a `.gitignore` would be written or left
+    /// untouched (plus which template lines an existing one is missing), and how many files would
+    /// make up the first commit. Writes nothing and runs no Git command.
+    pub fn preview_initialize_plain_folder(
+        &self,
+        item_id: &str,
+        manifest: ManifestKind,
+    ) -> Result<spidergit_domain::onboard::InitPreview, IpcError> {
+        let dir = self.checkout_dir_for(item_id)?;
+        let folder_label = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| item_id.to_string());
+
+        let already_initialized = dir.join(".git").exists();
+        let existing_gitignore = std::fs::read_to_string(dir.join(".gitignore")).ok();
+        let gitignore_exists = existing_gitignore.is_some();
+        let gitignore_missing_lines = existing_gitignore
+            .as_deref()
+            .map(|existing| spidergit_git::onboard::gitignore_merge_diff(existing, manifest))
+            .unwrap_or_default();
+        let (file_count, file_count_capped) = count_files_for_init(&dir);
+
+        Ok(spidergit_domain::onboard::InitPreview {
+            checkout_id: item_id.to_string(),
+            folder_label,
+            branch: "main".to_string(),
+            already_initialized,
+            gitignore_exists,
+            gitignore_missing_lines,
+            file_count,
+            file_count_capped,
+        })
+    }
+
     /// Plan 15.2: publishes an already-initialized, already-committed checkout as a new private
     /// repository on `account_id`'s provider. Reuses the checkout's existing reviewed first
     /// commit (does not stage or commit anything itself — requires `HEAD` to already resolve),
@@ -392,6 +428,40 @@ impl LocalInventoryService {
         let ws_id = self.current_workspace();
         build_snapshot(&catalog, &ws_id)
     }
+}
+
+/// Counts the files a first commit would pick up, skipping `.git` and stopping at a cap so a huge
+/// folder cannot stall a preview. `bool` is true when the cap was hit.
+const INIT_PREVIEW_FILE_CAP: u32 = 5000;
+
+fn count_files_for_init(dir: &std::path::Path) -> (u32, bool) {
+    fn walk(dir: &std::path::Path, count: &mut u32) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            if *count >= INIT_PREVIEW_FILE_CAP {
+                return true;
+            }
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                if entry.file_name() == ".git" {
+                    continue;
+                }
+                if walk(&path, count) {
+                    return true;
+                }
+            } else if meta.is_file() {
+                *count += 1;
+            }
+        }
+        false
+    }
+
+    let mut count = 0u32;
+    let capped = walk(dir, &mut count);
+    (count, capped)
 }
 
 #[cfg(test)]

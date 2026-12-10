@@ -150,6 +150,15 @@ pub fn initialize_plain_folder(
 }
 
 #[tauri::command]
+pub fn preview_initialize_plain_folder(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    item_id: String,
+    manifest: ManifestKind,
+) -> Result<spidergit_domain::onboard::InitPreview, IpcError> {
+    inventory.preview_initialize_plain_folder(&item_id, manifest)
+}
+
+#[tauri::command]
 pub fn publish_repository(
     inventory: State<'_, Arc<LocalInventoryService>>,
     scheduler: State<'_, Arc<OperationScheduler>>,
