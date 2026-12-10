@@ -198,6 +198,114 @@ impl LocalInventoryService {
         })
     }
 
+    /// Plan 15's publish preview step, read-only: names the private repository publish would
+    /// create and the account it would be created on, summarises the first commit, and reports
+    /// what would stop the run right now (no commit yet, an empty owner or repository name). Talks
+    /// to no provider and writes nothing; the only command it runs is the read-only `rev-parse`.
+    pub fn preview_publish(
+        &self,
+        item_id: &str,
+        account_id: &str,
+        owner_id: &str,
+        repo_slug: &str,
+        manifest: ManifestKind,
+    ) -> Result<spidergit_domain::onboard::PublishPreview, IpcError> {
+        let dir = self.checkout_dir_for(item_id)?;
+        let folder_label = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| item_id.to_string());
+
+        let kind_raw: String = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .query_row(
+                    "SELECT kind FROM local_item WHERE id = ?1",
+                    [item_id],
+                    |row| row.get(0),
+                )
+                .map_err(|_| {
+                    IpcError::new(
+                        IpcErrorCode::Missing,
+                        "Selected item is not registered.",
+                        false,
+                    )
+                })?
+        };
+
+        let (provider_raw, account_label): (String, String) = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .query_row(
+                    "SELECT provider, label FROM account WHERE id = ?1",
+                    [account_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|_| {
+                    IpcError::new(
+                        IpcErrorCode::Missing,
+                        "Selected provider account is not connected.",
+                        false,
+                    )
+                })?
+        };
+        let provider = parse_provider(&provider_raw);
+        if matches!(provider, ProviderKind::Other) {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Unsupported provider type.",
+                false,
+            ));
+        }
+
+        let already_initialized = dir.join(".git").exists();
+        let existing_gitignore = std::fs::read_to_string(dir.join(".gitignore")).ok();
+        let gitignore_exists = existing_gitignore.is_some();
+        let gitignore_missing_lines = existing_gitignore
+            .as_deref()
+            .map(|existing| spidergit_git::onboard::gitignore_merge_diff(existing, manifest))
+            .unwrap_or_default();
+        let (file_count, file_count_capped) = count_files_for_init(&dir);
+        let has_commit = already_initialized && head_resolves(&dir);
+        let needs_init = kind_raw == "plain_folder";
+
+        let owner = owner_id.trim();
+        let slug = repo_slug.trim();
+        let blocking_issue = if owner.is_empty() {
+            Some("Enter an owner or namespace.".to_string())
+        } else if slug.is_empty() {
+            Some("Enter a repository name.".to_string())
+        } else if !needs_init && !has_commit {
+            Some(
+                "Commit at least one file first: publishing reuses your reviewed first commit, it does not create one."
+                    .to_string(),
+            )
+        } else {
+            None
+        };
+
+        Ok(spidergit_domain::onboard::PublishPreview {
+            checkout_id: item_id.to_string(),
+            folder_label,
+            account_id: account_id.to_string(),
+            account_label,
+            provider,
+            owner_id: owner.to_string(),
+            repo_slug: slug.to_string(),
+            visibility: "private".to_string(),
+            target: format!("{owner}/{slug}"),
+            needs_init,
+            gitignore_exists,
+            gitignore_missing_lines,
+            file_count,
+            file_count_capped,
+            has_commit,
+            blocking_issue,
+        })
+    }
+
     /// Plan 15.2: publishes an already-initialized, already-committed checkout as a new private
     /// repository on `account_id`'s provider. Reuses the checkout's existing reviewed first
     /// commit (does not stage or commit anything itself — requires `HEAD` to already resolve),
@@ -434,6 +542,32 @@ impl LocalInventoryService {
 /// folder cannot stall a preview. `bool` is true when the cap was hit.
 const INIT_PREVIEW_FILE_CAP: u32 = 5000;
 
+/// Whether `HEAD` resolves in this folder, i.e. whether there is a commit to publish. Read-only:
+/// runs `git rev-parse --verify -q HEAD` and treats any failure (no Git, no commit) as "no".
+fn head_resolves(dir: &std::path::Path) -> bool {
+    let Ok(git_bin) = resolve_trusted_git(dir, None) else {
+        return false;
+    };
+    let cfg = RunConfig {
+        timeout: Duration::from_secs(15),
+        ..RunConfig::default()
+    };
+    run_process_bounded(
+        &git_bin,
+        &[
+            "rev-parse".to_string(),
+            "--verify".to_string(),
+            "-q".to_string(),
+            "HEAD".to_string(),
+        ],
+        dir,
+        &cfg,
+        &CancelToken::new(),
+    )
+    .map(|out| out.exit_code == Some(0))
+    .unwrap_or(false)
+}
+
 fn count_files_for_init(dir: &std::path::Path) -> (u32, bool) {
     fn walk(dir: &std::path::Path, count: &mut u32) -> bool {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -511,6 +645,83 @@ mod tests {
                 1,
             )
             .expect("register plain folder")
+    }
+
+    #[test]
+    fn preview_publish_names_the_target_and_blocks_before_a_first_commit() {
+        let root = temp_dir("publish-preview");
+        let folder = root.join("my-app");
+        std::fs::create_dir_all(&folder).expect("create folder");
+        std::fs::write(folder.join("main.rs"), "fn main() {}\n").expect("write file");
+        std::fs::write(folder.join(".gitignore"), "target/\n").expect("write gitignore");
+
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let item_id = register_plain_folder(&service, &root, &folder);
+        let account_id = "acc-preview";
+        {
+            let catalog = service.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .execute(
+                    "INSERT INTO account (id, provider, instance_key, principal_id, label, credential_ref, last_success_at, created_at, updated_at)
+                     VALUES (?1, 'github', 'github.com', 'probe', 'Test Account', ?2, datetime('now'), datetime('now'), datetime('now'))",
+                    rusqlite::params![account_id, format!("dpapi:{account_id}")],
+                )
+                .expect("insert fixture account");
+        }
+
+        let preview = service
+            .preview_publish(
+                &item_id,
+                account_id,
+                "  acme  ",
+                "my-app",
+                ManifestKind::Rust,
+            )
+            .expect("preview");
+
+        assert_eq!(preview.target, "acme/my-app", "owner and name are trimmed");
+        assert_eq!(preview.account_label, "Test Account");
+        assert_eq!(preview.provider, ProviderKind::Github);
+        assert_eq!(preview.visibility, "private");
+        assert!(preview.needs_init);
+        assert!(!preview.has_commit);
+        assert!(preview.gitignore_exists);
+        assert_eq!(preview.file_count, 2, "main.rs and .gitignore");
+        assert!(!preview.file_count_capped);
+        assert!(
+            preview.blocking_issue.is_none(),
+            "a plain folder is initialized as part of publishing, so nothing blocks it yet"
+        );
+        assert!(
+            !folder.join(".git").exists(),
+            "a preview must not initialize anything"
+        );
+
+        let no_name = service
+            .preview_publish(&item_id, account_id, "acme", "   ", ManifestKind::Rust)
+            .expect("preview");
+        assert_eq!(
+            no_name.blocking_issue.as_deref(),
+            Some("Enter a repository name.")
+        );
+
+        service
+            .initialize_plain_folder(&item_id, ManifestKind::Rust)
+            .expect("initialize");
+        let after_init = service
+            .preview_publish(&item_id, account_id, "acme", "my-app", ManifestKind::Rust)
+            .expect("preview");
+        assert!(!after_init.needs_init);
+        assert!(!after_init.has_commit, "git init leaves no commit behind");
+        assert_eq!(
+            after_init.blocking_issue.as_deref(),
+            Some(
+                "Commit at least one file first: publishing reuses your reviewed first commit, it does not create one."
+            )
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, Cloud, X } from "lucide-react";
-import { previewInitializePlainFolder } from "../../lib/ipc.ts";
+import { previewInitializePlainFolder, previewPublish } from "../../lib/ipc.ts";
 import type {
   InitPreview,
   InventoryRow,
   ManifestKind,
   ProviderAccountSummary,
+  PublishPreview,
 } from "../../lib/ipc.ts";
 
 const MANIFEST_OPTIONS: readonly { value: ManifestKind; label: string }[] = [
@@ -46,6 +47,32 @@ export function PublishFormModal({
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<InitPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [publishPreview, setPublishPreview] = useState<PublishPreview | null>(null);
+  const [publishPreviewError, setPublishPreviewError] = useState<string | null>(null);
+
+  // The publish preview step: what would be created, where, from what, and what would stop it.
+  // Read-only on the backend, debounced here so typing an owner or a name is not one call a key.
+  useEffect(() => {
+    if (!accountId) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      previewPublish(row.id, accountId, ownerId, repoSlug, manifest)
+        .then((result) => {
+          if (cancelled) return;
+          setPublishPreview(result);
+          setPublishPreviewError(null);
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          setPublishPreview(null);
+          setPublishPreviewError(err instanceof Error ? err.message : "Preview failed.");
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [row.id, accountId, ownerId, repoSlug, manifest]);
 
   // A plain folder gets initialized as part of publishing, so show what that would do before the
   // user commits to it. The preview is read-only and re-reads when the project type changes.
@@ -250,6 +277,28 @@ export function PublishFormModal({
                 className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
               />
             </div>
+
+            {publishPreviewError !== null ? (
+              <p className="text-xs text-red-600 dark:text-red-300">{publishPreviewError}</p>
+            ) : publishPreview !== null ? (
+              <div className="sg-text-muted space-y-1 rounded-md border sg-border px-3 py-2 text-xs">
+                <p>
+                  Creates the private repository{" "}
+                  <span className="font-mono">{publishPreview.target}</span> on{" "}
+                  {publishPreview.accountLabel} ({publishPreview.provider}).
+                </p>
+                <p>
+                  {publishPreview.fileCountCapped
+                    ? `More than ${publishPreview.fileCount}`
+                    : publishPreview.fileCount}{" "}
+                  file{publishPreview.fileCount === 1 ? "" : "s"} from {publishPreview.folderLabel}
+                  {publishPreview.hasCommit ? "; the reviewed first commit is pushed" : ""}.
+                </p>
+                {publishPreview.blockingIssue !== null && (
+                  <p className="text-red-600 dark:text-red-300">{publishPreview.blockingIssue}</p>
+                )}
+              </div>
+            ) : null}
 
             {error && (
               <p className="flex items-center gap-1.5 text-xs text-red-600 dark:text-red-300">

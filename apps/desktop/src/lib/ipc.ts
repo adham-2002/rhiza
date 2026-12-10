@@ -10,6 +10,7 @@ import type { HealthResponse } from "./bindings/HealthResponse";
 import type { IpcError } from "./bindings/IpcError";
 import type { IpcErrorCode } from "./bindings/IpcErrorCode";
 import type { InitPreview } from "./bindings/InitPreview";
+import type { PublishPreview } from "./bindings/PublishPreview";
 import type { LauncherSettings } from "./bindings/LauncherSettings";
 import type { ManifestKind } from "./bindings/ManifestKind";
 import type { SearchResults } from "./bindings/SearchResults";
@@ -31,6 +32,7 @@ export type { InventoryRow } from "./bindings/InventoryRow";
 export type { IpcError } from "./bindings/IpcError";
 export type { IpcErrorCode } from "./bindings/IpcErrorCode";
 export type { InitPreview } from "./bindings/InitPreview";
+export type { PublishPreview } from "./bindings/PublishPreview";
 export type { LauncherSettings } from "./bindings/LauncherSettings";
 export type { ManifestKind } from "./bindings/ManifestKind";
 export type { ProviderAccountSummary } from "./bindings/ProviderAccountSummary";
@@ -292,6 +294,24 @@ export function previewInitializePlainFolder(
   manifest: ManifestKind,
 ): Promise<InitPreview> {
   return invokeTyped<InitPreview>("preview_initialize_plain_folder", { itemId, manifest });
+}
+
+/** Read-only preview of a publish: the private repository it would create, on which account, from
+ * what first commit, and what would stop it right now. Creates nothing and contacts no provider. */
+export function previewPublish(
+  itemId: string,
+  accountId: string,
+  ownerId: string,
+  repoSlug: string,
+  manifest: ManifestKind,
+): Promise<PublishPreview> {
+  return invokeTyped<PublishPreview>("preview_publish", {
+    itemId,
+    accountId,
+    ownerId,
+    repoSlug,
+    manifest,
+  });
 }
 
 /** Publishes an already-committed checkout as a new private repository on `accountId`'s

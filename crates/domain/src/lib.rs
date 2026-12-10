@@ -35,7 +35,7 @@ pub use identity::{
     AnnotationTargetKind, LocalItemKind, ProviderKind, RemoteDirection, TrustState,
 };
 pub use launcher::LauncherSettings;
-pub use onboard::InitPreview;
+pub use onboard::{InitPreview, PublishPreview};
 pub use report::{RepoActivitySummary, WeeklyActivityReport};
 pub use search::{SearchMatch, SearchResults};
 pub use status::{CheckoutDetail, CheckoutStatus, CommitSummary, RemoteEntry, StatusFileEntry};
@@ -120,5 +120,6 @@ mod ts_binding_tests {
         assert_binding_matches::<SearchResults>("SearchResults.ts");
         assert_binding_matches::<LauncherSettings>("LauncherSettings.ts");
         assert_binding_matches::<InitPreview>("InitPreview.ts");
+        assert_binding_matches::<PublishPreview>("PublishPreview.ts");
     }
 }
