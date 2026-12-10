@@ -186,7 +186,7 @@ impl LocalInventoryService {
             cleanup_staging();
             return Err(IpcError::new(
                 IpcErrorCode::Unavailable,
-                "Clone failed (check the URL, network connectivity, and authentication).",
+                clone_failure_reason(&String::from_utf8_lossy(&out.stderr)),
                 true,
             ));
         }
@@ -668,6 +668,80 @@ impl LocalInventoryService {
                 })?
         };
         Ok(build_clone_preview(&root_path, root_id, candidates))
+    }
+}
+
+/// The line of git's own stderr that explains a failed clone, in the words git used. Git writes the
+/// real cause ("repository not found", "could not resolve host", "Authentication failed") on stderr,
+/// and a generic message hides which of those happened. Falls back to the last non-empty line, then
+/// to the generic wording only when git said nothing at all.
+fn clone_failure_reason(stderr: &str) -> String {
+    const GENERIC: &str = "Clone failed (check the URL, network connectivity, and authentication).";
+    const MAX: usize = 400;
+    let mut chosen: Option<&str> = None;
+    let mut last_line: Option<&str> = None;
+    for raw in stderr.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        last_line = Some(line);
+        let lowered = line.to_ascii_lowercase();
+        if lowered.starts_with("fatal:")
+            || lowered.starts_with("error:")
+            || lowered.starts_with("remote:")
+            || lowered.contains("not found")
+            || lowered.contains("authentication failed")
+            || lowered.contains("could not resolve")
+        {
+            chosen = Some(line);
+        }
+    }
+    let Some(line) = chosen.or(last_line) else {
+        return GENERIC.to_string();
+    };
+    let clipped: String = line.chars().take(MAX).collect();
+    format!("git clone failed: {clipped}")
+}
+
+#[cfg(test)]
+mod clone_failure_tests {
+    use super::clone_failure_reason;
+
+    #[test]
+    fn surfaces_gits_own_fatal_line() {
+        let stderr = "Cloning into 'x'...\nfatal: repository 'https://example.invalid/nope.git/' not found\n";
+        assert_eq!(
+            clone_failure_reason(stderr),
+            "git clone failed: fatal: repository 'https://example.invalid/nope.git/' not found"
+        );
+    }
+
+    #[test]
+    fn keeps_the_remote_line_for_auth_failures() {
+        let stderr = "remote: Invalid username or password.\nfatal: Authentication failed for 'https://example.invalid/private.git/'";
+        assert_eq!(
+            clone_failure_reason(stderr),
+            "git clone failed: fatal: Authentication failed for 'https://example.invalid/private.git/'"
+        );
+    }
+
+    #[test]
+    fn names_a_dns_failure_rather_than_a_generic_line() {
+        let stderr = "fatal: unable to access 'https://nope.invalid/x.git/': Could not resolve host: nope.invalid";
+        assert!(clone_failure_reason(stderr).contains("Could not resolve host"));
+    }
+
+    #[test]
+    fn falls_back_to_the_last_line_then_to_generic_wording() {
+        assert_eq!(
+            clone_failure_reason("\n  something odd happened  \n"),
+            "git clone failed: something odd happened"
+        );
+        assert_eq!(
+            clone_failure_reason("   \n\n"),
+            "Clone failed (check the URL, network connectivity, and authentication)."
+        );
     }
 }
 
