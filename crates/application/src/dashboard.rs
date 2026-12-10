@@ -7,6 +7,7 @@ use crate::launcher::{
     validate_launcher_goto_template, validate_launcher_template,
 };
 use crate::scheduler::OperationScheduler;
+use crate::writes::PushReviewFingerprint;
 use crate::writes::{ReviewStore, WriteReviewFingerprint};
 use spidergit_domain::{
     AnnotationTargetKind, CheckoutDetail, CheckoutStatus, CommitPreview, DashboardSnapshot,
@@ -946,6 +947,115 @@ impl LocalInventoryService {
         }
         let ws_id = self.current_workspace();
         build_snapshot(&catalog, &ws_id)
+    }
+
+    /// Plan 14.3: the reviewed half of a push. Everything the push would send is resolved and
+    /// shown first, including a scan of each outgoing commit's own patch, and the review id is
+    /// bound to the exact HEAD, remote and remote branch it was computed from. Nothing leaves the
+    /// machine here.
+    pub fn preview_push(
+        &self,
+        item_id: &str,
+        review_store: &ReviewStore,
+        cancel: &CancelToken,
+    ) -> Result<spidergit_domain::PushPreview, IpcError> {
+        const COMMIT_CAP: usize = 50;
+
+        let registry = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            build_target_registry(&catalog)?
+        };
+        let checkout_dir = registry
+            .verify_for_execution(item_id)
+            .map_err(|e| IpcError::new(IpcErrorCode::Denied, e.to_string(), false))?;
+        let git_bin = resolve_trusted_git(&checkout_dir, None).map_err(|e| e.to_ipc_error())?;
+        let cfg = RunConfig {
+            timeout: Duration::from_secs(60),
+            ..RunConfig::default()
+        };
+
+        // The same pre-flight the push itself runs, so a blocked push is blocked at preview time
+        // rather than after the user has already approved it.
+        if let Some(hit) = scan_outgoing_history_for_secrets(&git_bin, &checkout_dir, &cfg, cancel)
+            .map_err(|e| e.to_ipc_error())?
+        {
+            return Err(IpcError::new(
+                IpcErrorCode::Denied,
+                format!(
+                    "Push blocked by secret review ({} found in outgoing history). Rewrite history to remove it before pushing.",
+                    hit.rule
+                ),
+                false,
+            ));
+        }
+
+        let target = resolve_push_target(&git_bin, &checkout_dir, &cfg, cancel)?;
+
+        // What would actually be sent: everything reachable from the local HEAD that the remote
+        // branch's current tip (resolved with `ls-remote` a moment ago) does not already have.
+        let range = match &target.old_remote_oid {
+            Some(old) => format!("{old}..{}", target.source_oid),
+            None => target.source_oid.clone(),
+        };
+        let log_out = run_process_bounded(
+            &git_bin,
+            &[
+                "log".to_string(),
+                format!("--max-count={}", COMMIT_CAP + 1),
+                "--format=%h %s".to_string(),
+                range,
+                "--".to_string(),
+            ],
+            &checkout_dir,
+            &cfg,
+            cancel,
+        )
+        .map_err(|e| e.to_ipc_error())?;
+        if log_out.exit_code != Some(0) {
+            return Err(IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Could not list the commits this push would send.",
+                true,
+            ));
+        }
+        let mut commits: Vec<String> = String::from_utf8_lossy(&log_out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect();
+        let commits_truncated = commits.len() > COMMIT_CAP;
+        commits.truncate(COMMIT_CAP);
+
+        let review_id = format!(
+            "push-{item_id}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        review_store.issue_push(
+            review_id.clone(),
+            PushReviewFingerprint {
+                target_id: item_id.to_string(),
+                source_oid: target.source_oid.clone(),
+                remote: target.remote.clone(),
+                remote_branch: target.remote_branch.clone(),
+            },
+            Duration::from_secs(300),
+        );
+
+        Ok(spidergit_domain::PushPreview {
+            review_id,
+            remote: target.remote,
+            remote_branch: target.remote_branch,
+            local_branch: target.local_branch,
+            source_oid: target.source_oid,
+            old_remote_oid: target.old_remote_oid,
+            commits,
+            commits_truncated,
+            sets_upstream: !target.had_upstream,
+        })
     }
 
     /// Plan 14.3: resolves an explicit source OID, destination ref, and remote (from the

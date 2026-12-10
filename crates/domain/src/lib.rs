@@ -9,6 +9,7 @@ pub mod identity;
 pub mod launcher;
 pub mod matching;
 pub mod onboard;
+pub mod push_preview;
 pub mod remote_key;
 pub mod report;
 pub mod search;
@@ -37,6 +38,7 @@ pub use identity::{
 };
 pub use launcher::LauncherSettings;
 pub use onboard::{InitPreview, PublishPreview};
+pub use push_preview::PushPreview;
 pub use report::{RepoActivitySummary, WeeklyActivityReport};
 pub use search::{SearchMatch, SearchResults};
 pub use status::{CheckoutDetail, CheckoutStatus, CommitSummary, RemoteEntry, StatusFileEntry};
@@ -123,5 +125,6 @@ mod ts_binding_tests {
         assert_binding_matches::<LauncherSettings>("LauncherSettings.ts");
         assert_binding_matches::<InitPreview>("InitPreview.ts");
         assert_binding_matches::<PublishPreview>("PublishPreview.ts");
+        assert_binding_matches::<PushPreview>("PushPreview.ts");
     }
 }
