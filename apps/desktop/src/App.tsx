@@ -377,6 +377,9 @@ function AppContent({
   // Workspace switcher popover & Quick Switcher modal state
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  // Bumped on every open so the palette remounts with an empty query instead of reusing the filter
+  // left over from the previous visit.
+  const [switcherSession, setSwitcherSession] = useState(0);
   const [cloneModalOpen, setCloneModalOpen] = useState(false);
   const [cloneBusy, setCloneBusy] = useState(false);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -530,7 +533,10 @@ function AppContent({
         (e.key.toLowerCase() === "k" || e.key.toLowerCase() === "p")
       ) {
         e.preventDefault();
-        setSwitcherOpen((v) => !v);
+        setSwitcherOpen((open) => {
+          if (!open) setSwitcherSession((session) => session + 1);
+          return !open;
+        });
       } else if (e.key === "Escape") {
         if (switcherOpen) setSwitcherOpen(false);
         else if (wsMenuOpen) setWsMenuOpen(false);
@@ -3227,6 +3233,7 @@ function AppContent({
 
       {/* Quick Project Switcher Modal (Ctrl+K / Ctrl+P) */}
       <QuickSwitcher
+        key={switcherSession}
         open={switcherOpen}
         rows={snapshot.rows}
         onClose={() => setSwitcherOpen(false)}
