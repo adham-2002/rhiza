@@ -57,6 +57,7 @@ import {
 } from "lucide-react";
 import {
   setWindowBackdrop,
+  setWindowCaption,
   cancelJob,
   checkHealth,
   cloneRepository,
@@ -105,7 +106,7 @@ import {
   type ManifestKind,
 } from "./lib/ipc.ts";
 import { useDashboardStore } from "./lib/store.ts";
-import { applyTheme, getTheme } from "./lib/themes.ts";
+import { applyTheme, captionBaseColor, captionTextColor, getTheme } from "./lib/themes.ts";
 import { ThemePicker } from "./features/settings/ThemePicker.tsx";
 import { GlassControls } from "./features/settings/GlassControls.tsx";
 import { applyGlass, loadGlass } from "./lib/glass.ts";
@@ -544,6 +545,15 @@ function AppContent({
 
   useEffect(() => {
     applyTheme(theme);
+    // The OS draws the caption bar above a transparent window, so it has to wear the theme's own
+    // colours; a light strip over a dark app is the one piece of chrome CSS cannot reach.
+    setWindowCaption(
+      captionBaseColor(theme.tokens),
+      captionTextColor(theme.tokens),
+      theme.mode === "dark",
+    ).catch(() => {
+      /* Older Windows builds ignore caption colours; the caption keeps system colours. */
+    });
     // Only desktop mode asks Windows for the acrylic material; image mode paints its own picture
     // and clears any material so the two never stack.
     const wantsAcrylic = theme.flags.backdrop === "acrylic" && backdropSource === "desktop";
@@ -1002,8 +1012,8 @@ function AppContent({
         <BackgroundLayer
           imageUrl={
             backdropSource === "image"
-              ? (appearance.imageAvailable ? backgroundImageUrl : null) ??
-                DEFAULT_BACKGROUND_IMAGE
+              ? ((appearance.imageAvailable ? backgroundImageUrl : null) ??
+                DEFAULT_BACKGROUND_IMAGE)
               : null
           }
         />
@@ -1012,2484 +1022,2506 @@ function AppContent({
         data-theme={theme.mode}
         className="sg-canvas sg-shell-root relative z-10 flex h-screen w-screen flex-col overflow-hidden"
       >
-      {/* Top Application Header Bar */}
-      <header className="sg-chrome sg-shell sg-border relative z-20 flex h-12 shrink-0 items-center justify-between border-b px-4">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--sg-accent)]/15 text-[var(--sg-accent)] ring-1 ring-[var(--sg-accent)]/30">
-            <Bug className="h-4 w-4" />
-          </div>
-          <h1 className="sg-text-strong text-sm font-semibold tracking-tight">SpiderGit</h1>
-          <span className="font-mono-tabular sg-text-muted text-xs">
-            Version <span>{appVersion}</span>
-          </span>
-        </div>
-
-        <div className="relative flex items-center gap-2">
-          <button
-            type="button"
-            title={theme.mode === "dark" ? "Switch to Light mode" : "Switch to Dark mode"}
-            aria-label={theme.mode === "dark" ? "Switch to Light mode" : "Switch to Dark mode"}
-            onClick={toggleTheme}
-            className="sg-text-muted sg-row cursor-pointer rounded-md p-1.5 transition"
-          >
-            {theme.mode === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </button>
-          <button
-            type="button"
-            title="MCP Server"
-            aria-label="Open MCP Server settings"
-            onClick={() => setActiveNav("mcp")}
-            className="sg-text-muted sg-row cursor-pointer rounded-md p-1.5 transition"
-          >
-            <Cpu className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            title="Roots & Settings"
-            aria-label="Open Roots and Settings"
-            onClick={() => setActiveNav("settings")}
-            className="sg-text-muted sg-row cursor-pointer rounded-md p-1.5 transition"
-          >
-            <Settings className="h-4 w-4" />
-          </button>
-
-          {/* Interactive Workspace Switcher */}
-          <button
-            type="button"
-            aria-label="Switch workspace"
-            onClick={() => setWsMenuOpen((v) => !v)}
-            className="sg-btn-secondary ml-1 inline-flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1 text-xs font-medium transition"
-          >
-            <span className="flex h-5 w-5 items-center justify-center rounded bg-[var(--sg-accent)] text-[11px] font-bold text-[var(--sg-accent-ink)]">
-              {activeWorkspace.label.slice(0, 1).toUpperCase()}
+        {/* Top Application Header Bar */}
+        <header className="sg-chrome sg-shell sg-border relative z-20 flex h-12 shrink-0 items-center justify-between border-b px-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--sg-accent)]/15 text-[var(--sg-accent)] ring-1 ring-[var(--sg-accent)]/30">
+              <Bug className="h-4 w-4" />
+            </div>
+            <h1 className="sg-text-strong text-sm font-semibold tracking-tight">SpiderGit</h1>
+            <span className="font-mono-tabular sg-text-muted text-xs">
+              Version <span>{appVersion}</span>
             </span>
-            <span>{activeWorkspace.label}</span>
-            <ArrowLeftRight className="sg-text-muted h-3 w-3" />
-          </button>
+          </div>
 
-          {wsMenuOpen && (
-            <div className="sg-chrome sg-border-strong absolute top-10 right-0 w-72 rounded-lg border p-3 shadow-2xl shadow-black/30">
-              <p className="mb-2 text-[11px] font-semibold tracking-wide sg-text-muted uppercase">
-                Workspaces
-              </p>
-              <ul className="mb-3 space-y-1">
-                {snapshot.workspaces.map((ws) => (
-                  <li key={ws.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWsMenuOpen(false);
-                        selectItem(null);
-                        void runMutation("Switching…", () => switchWorkspace(ws.id));
-                      }}
-                      className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-xs transition ${
-                        ws.id === snapshot.activeWorkspaceId
-                          ? "sg-badge font-semibold sg-text-strong"
-                          : "sg-text hover:sg-group"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        <span className="flex h-5 w-5 items-center justify-center rounded bg-[var(--sg-accent)]/20 text-[10px] font-bold text-[var(--sg-accent)]">
-                          {ws.label.slice(0, 1).toUpperCase()}
-                        </span>
-                        {ws.label}
-                      </span>
-                      <span className="font-mono-tabular text-[11px] sg-text-faint">
-                        {ws.rootCount} roots
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const name = newWsName.trim();
-                  if (!name) {
-                    setActionError({
-                      code: "invalid_input",
-                      safeMessage: "Please enter a workspace name before creating.",
-                      retryable: false,
-                    });
-                    return;
-                  }
-                  const email = newWsEmail.trim() || undefined;
-                  setNewWsName("");
-                  setNewWsEmail("");
-                  setWsMenuOpen(false);
-                  void runMutation("Creating workspace…", () => createWorkspace(name, email));
-                }}
-                className="space-y-2 border-t sg-border pt-2.5"
-              >
-                <p className="text-[11px] font-medium sg-text-muted">New workspace</p>
-                <input
-                  value={newWsName}
-                  onChange={(e) => setNewWsName(e.currentTarget.value)}
-                  placeholder="Workspace name (e.g. Work)"
-                  className="w-full rounded border sg-border-strong sg-canvas px-2.5 py-1 text-xs sg-text-strong placeholder-zinc-500 focus:border-[var(--sg-accent)] focus:outline-none"
-                />
-                <input
-                  value={newWsEmail}
-                  onChange={(e) => setNewWsEmail(e.currentTarget.value)}
-                  placeholder="Author email (optional)"
-                  className="w-full rounded border sg-border-strong sg-canvas px-2.5 py-1 text-xs sg-text-strong placeholder-zinc-500 focus:border-[var(--sg-accent)] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1 rounded sg-btn-primary px-2.5 py-1.5 text-xs font-semibold"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Create &amp; switch
-                </button>
-              </form>
-            </div>
-          )}
-        </div>
-      </header>
-
-      {/* Main Body */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Left Sidebar — Calm WinUI Navigation */}
-        <aside
-          aria-label="Primary navigation"
-          className="sg-chrome sg-shell sg-border flex w-52 shrink-0 flex-col border-r px-2.5 py-3"
-        >
-          <nav className="space-y-0.5">
+          <div className="relative flex items-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                setActiveNav("all");
-                setOnlyChangedOrSync(false);
-              }}
-              className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
-                activeNav === "all" && !onlyChangedOrSync ? "sg-nav-active" : "sg-nav-idle"
-              }`}
+              title={theme.mode === "dark" ? "Switch to Light mode" : "Switch to Dark mode"}
+              aria-label={theme.mode === "dark" ? "Switch to Light mode" : "Switch to Dark mode"}
+              onClick={toggleTheme}
+              className="sg-text-muted sg-row cursor-pointer rounded-md p-1.5 transition"
             >
-              <Home className="h-4 w-4 shrink-0" />
-              <span>Dashboard</span>
+              {theme.mode === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              title="MCP Server"
+              aria-label="Open MCP Server settings"
+              onClick={() => setActiveNav("mcp")}
+              className="sg-text-muted sg-row cursor-pointer rounded-md p-1.5 transition"
+            >
+              <Cpu className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              title="Roots & Settings"
+              aria-label="Open Roots and Settings"
+              onClick={() => setActiveNav("settings")}
+              className="sg-text-muted sg-row cursor-pointer rounded-md p-1.5 transition"
+            >
+              <Settings className="h-4 w-4" />
             </button>
 
+            {/* Interactive Workspace Switcher */}
             <button
               type="button"
-              onClick={() => setActiveNav("activity")}
-              className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
-                activeNav === "activity" ? "sg-nav-active" : "sg-nav-idle"
-              }`}
+              aria-label="Switch workspace"
+              onClick={() => setWsMenuOpen((v) => !v)}
+              className="sg-btn-secondary ml-1 inline-flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1 text-xs font-medium transition"
             >
-              <Activity className="h-4 w-4 shrink-0" />
-              <span>Activity</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveNav("search")}
-              className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
-                activeNav === "search" ? "sg-nav-active" : "sg-nav-idle"
-              }`}
-            >
-              <Search className="h-4 w-4 shrink-0" />
-              <span>Search</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveNav("attention")}
-              className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-[13px] font-medium transition ${
-                activeNav === "attention" ? "sg-nav-active" : "sg-nav-idle"
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
-                <Pencil className="h-4 w-4 shrink-0" />
-                <span>Dirty</span>
+              <span className="flex h-5 w-5 items-center justify-center rounded bg-[var(--sg-accent)] text-[11px] font-bold text-[var(--sg-accent-ink)]">
+                {activeWorkspace.label.slice(0, 1).toUpperCase()}
               </span>
-              {snapshot.needsAttentionCount > 0 && (
-                <span className="font-mono-tabular text-[11px] text-amber-600 dark:text-amber-400">
-                  {snapshot.needsAttentionCount}
-                </span>
-              )}
+              <span>{activeWorkspace.label}</span>
+              <ArrowLeftRight className="sg-text-muted h-3 w-3" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveNav("starred")}
-              className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-[13px] font-medium transition ${
-                activeNav === "starred" ? "sg-nav-active" : "sg-nav-idle"
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
-                <Star className="h-4 w-4 shrink-0" />
-                <span>Starred</span>
-              </span>
-              {pinnedRows.length > 0 && (
-                <span className="font-mono-tabular sg-text-faint text-[11px]">
-                  {pinnedRows.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveNav("remote")}
-              className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
-                activeNav === "remote" ? "sg-nav-active" : "sg-nav-idle"
-              }`}
-            >
-              <Globe className="h-4 w-4 shrink-0" />
-              <span>Remote</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveNav("local")}
-              className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
-                activeNav === "local" ? "sg-nav-active" : "sg-nav-idle"
-              }`}
-            >
-              <Monitor className="h-4 w-4 shrink-0" />
-              <span>Local Only</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveNav("hidden")}
-              className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-[13px] font-medium transition ${
-                activeNav === "hidden" ? "sg-nav-active" : "sg-nav-idle"
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
-                <EyeOff className="h-4 w-4 shrink-0" />
-                <span>Hidden</span>
-              </span>
-              {hiddenIds.length > 0 && (
-                <span className="font-mono-tabular sg-text-faint text-[11px]">
-                  {hiddenIds.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveNav("folders")}
-              className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
-                activeNav === "folders" ? "sg-nav-active" : "sg-nav-idle"
-              }`}
-            >
-              <Folder className="h-4 w-4 shrink-0" />
-              <span>Folders</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveNav("providers")}
-              className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-[13px] font-medium transition ${
-                activeNav === "providers" ? "sg-nav-active" : "sg-nav-idle"
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
-                <Cloud className="h-4 w-4 shrink-0" />
-                <span>Providers</span>
-              </span>
-              {snapshot.accounts.length > 0 && (
-                <span className="font-mono-tabular text-[11px] text-[var(--sg-accent)] dark:text-[var(--sg-accent)]">
-                  {snapshot.accounts.length}
-                </span>
-              )}
-            </button>
-          </nav>
-
-          {/* Pinned Projects quick access */}
-          {pinnedRows.length > 0 && (
-            <div className="sg-border mt-4 border-t pt-3">
-              <p className="sg-text-faint mb-1.5 px-3 text-[11px] font-medium">Pinned</p>
-              <ul className="space-y-0.5">
-                {pinnedRows.slice(0, 6).map((row) => (
-                  <li key={row.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveNav("all");
-                        handleSelectRow(row);
-                      }}
-                      className="sg-nav-idle flex w-full cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-left text-xs transition"
-                    >
-                      <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />
-                      <span className="truncate">
-                        <bdi>{row.name}</bdi>
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <div className="mt-auto space-y-2 pt-3">
-            {health.kind === "error" && (
-              <div
-                role="alert"
-                className="rounded-md border border-red-500/40 bg-red-500/10 p-2.5 text-[11px] text-red-600 dark:text-red-200"
-              >
-                <p className="font-semibold text-red-500 dark:text-red-400">
-                  Error code: {health.error.code}
+            {wsMenuOpen && (
+              <div className="sg-chrome sg-border-strong absolute top-10 right-0 w-72 rounded-lg border p-3 shadow-2xl shadow-black/30">
+                <p className="mb-2 text-[11px] font-semibold tracking-wide sg-text-muted uppercase">
+                  Workspaces
                 </p>
-                <p className="mt-0.5">{health.error.safeMessage}</p>
-                {health.error.retryable && (
+                <ul className="mb-3 space-y-1">
+                  {snapshot.workspaces.map((ws) => (
+                    <li key={ws.id}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWsMenuOpen(false);
+                          selectItem(null);
+                          void runMutation("Switching…", () => switchWorkspace(ws.id));
+                        }}
+                        className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-xs transition ${
+                          ws.id === snapshot.activeWorkspaceId
+                            ? "sg-badge font-semibold sg-text-strong"
+                            : "sg-text hover:sg-group"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <span className="flex h-5 w-5 items-center justify-center rounded bg-[var(--sg-accent)]/20 text-[10px] font-bold text-[var(--sg-accent)]">
+                            {ws.label.slice(0, 1).toUpperCase()}
+                          </span>
+                          {ws.label}
+                        </span>
+                        <span className="font-mono-tabular text-[11px] sg-text-faint">
+                          {ws.rootCount} roots
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const name = newWsName.trim();
+                    if (!name) {
+                      setActionError({
+                        code: "invalid_input",
+                        safeMessage: "Please enter a workspace name before creating.",
+                        retryable: false,
+                      });
+                      return;
+                    }
+                    const email = newWsEmail.trim() || undefined;
+                    setNewWsName("");
+                    setNewWsEmail("");
+                    setWsMenuOpen(false);
+                    void runMutation("Creating workspace…", () => createWorkspace(name, email));
+                  }}
+                  className="space-y-2 border-t sg-border pt-2.5"
+                >
+                  <p className="text-[11px] font-medium sg-text-muted">New workspace</p>
+                  <input
+                    value={newWsName}
+                    onChange={(e) => setNewWsName(e.currentTarget.value)}
+                    placeholder="Workspace name (e.g. Work)"
+                    className="w-full rounded border sg-border-strong sg-canvas px-2.5 py-1 text-xs sg-text-strong placeholder-zinc-500 focus:border-[var(--sg-accent)] focus:outline-none"
+                  />
+                  <input
+                    value={newWsEmail}
+                    onChange={(e) => setNewWsEmail(e.currentTarget.value)}
+                    placeholder="Author email (optional)"
+                    className="w-full rounded border sg-border-strong sg-canvas px-2.5 py-1 text-xs sg-text-strong placeholder-zinc-500 focus:border-[var(--sg-accent)] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1 rounded sg-btn-primary px-2.5 py-1.5 text-xs font-semibold"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Create &amp; switch
+                  </button>
+                </form>
+              </div>
+            )}
+          </div>
+        </header>
+
+        {/* Main Body */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {/* Left Sidebar — Calm WinUI Navigation */}
+          <aside
+            aria-label="Primary navigation"
+            className="sg-chrome sg-shell sg-border flex w-52 shrink-0 flex-col border-r px-2.5 py-3"
+          >
+            <nav className="space-y-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveNav("all");
+                  setOnlyChangedOrSync(false);
+                }}
+                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                  activeNav === "all" && !onlyChangedOrSync ? "sg-nav-active" : "sg-nav-idle"
+                }`}
+              >
+                <Home className="h-4 w-4 shrink-0" />
+                <span>Dashboard</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveNav("activity")}
+                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                  activeNav === "activity" ? "sg-nav-active" : "sg-nav-idle"
+                }`}
+              >
+                <Activity className="h-4 w-4 shrink-0" />
+                <span>Activity</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveNav("search")}
+                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                  activeNav === "search" ? "sg-nav-active" : "sg-nav-idle"
+                }`}
+              >
+                <Search className="h-4 w-4 shrink-0" />
+                <span>Search</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveNav("attention")}
+                className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                  activeNav === "attention" ? "sg-nav-active" : "sg-nav-idle"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Pencil className="h-4 w-4 shrink-0" />
+                  <span>Dirty</span>
+                </span>
+                {snapshot.needsAttentionCount > 0 && (
+                  <span className="font-mono-tabular text-[11px] text-amber-600 dark:text-amber-400">
+                    {snapshot.needsAttentionCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveNav("starred")}
+                className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                  activeNav === "starred" ? "sg-nav-active" : "sg-nav-idle"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Star className="h-4 w-4 shrink-0" />
+                  <span>Starred</span>
+                </span>
+                {pinnedRows.length > 0 && (
+                  <span className="font-mono-tabular sg-text-faint text-[11px]">
+                    {pinnedRows.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveNav("remote")}
+                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                  activeNav === "remote" ? "sg-nav-active" : "sg-nav-idle"
+                }`}
+              >
+                <Globe className="h-4 w-4 shrink-0" />
+                <span>Remote</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveNav("local")}
+                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                  activeNav === "local" ? "sg-nav-active" : "sg-nav-idle"
+                }`}
+              >
+                <Monitor className="h-4 w-4 shrink-0" />
+                <span>Local Only</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveNav("hidden")}
+                className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                  activeNav === "hidden" ? "sg-nav-active" : "sg-nav-idle"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <EyeOff className="h-4 w-4 shrink-0" />
+                  <span>Hidden</span>
+                </span>
+                {hiddenIds.length > 0 && (
+                  <span className="font-mono-tabular sg-text-faint text-[11px]">
+                    {hiddenIds.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveNav("folders")}
+                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                  activeNav === "folders" ? "sg-nav-active" : "sg-nav-idle"
+                }`}
+              >
+                <Folder className="h-4 w-4 shrink-0" />
+                <span>Folders</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveNav("providers")}
+                className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                  activeNav === "providers" ? "sg-nav-active" : "sg-nav-idle"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Cloud className="h-4 w-4 shrink-0" />
+                  <span>Providers</span>
+                </span>
+                {snapshot.accounts.length > 0 && (
+                  <span className="font-mono-tabular text-[11px] text-[var(--sg-accent)] dark:text-[var(--sg-accent)]">
+                    {snapshot.accounts.length}
+                  </span>
+                )}
+              </button>
+            </nav>
+
+            {/* Pinned Projects quick access */}
+            {pinnedRows.length > 0 && (
+              <div className="sg-border mt-4 border-t pt-3">
+                <p className="sg-text-faint mb-1.5 px-3 text-[11px] font-medium">Pinned</p>
+                <ul className="space-y-0.5">
+                  {pinnedRows.slice(0, 6).map((row) => (
+                    <li key={row.id}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveNav("all");
+                          handleSelectRow(row);
+                        }}
+                        className="sg-nav-idle flex w-full cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-left text-xs transition"
+                      >
+                        <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />
+                        <span className="truncate">
+                          <bdi>{row.name}</bdi>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="mt-auto space-y-2 pt-3">
+              {health.kind === "error" && (
+                <div
+                  role="alert"
+                  className="rounded-md border border-red-500/40 bg-red-500/10 p-2.5 text-[11px] text-red-600 dark:text-red-200"
+                >
+                  <p className="font-semibold text-red-500 dark:text-red-400">
+                    Error code: {health.error.code}
+                  </p>
+                  <p className="mt-0.5">{health.error.safeMessage}</p>
+                  {health.error.retryable && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void loadHealth();
+                      }}
+                      className="mt-1.5 cursor-pointer rounded bg-red-500/20 px-2 py-0.5 font-medium hover:bg-red-500/30"
+                    >
+                      Retry check
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {health.kind === "ready" && !health.data.git.available && (
+                <div
+                  role="status"
+                  className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-200"
+                >
+                  <p>{health.data.git.diagnostic}</p>
                   <button
                     type="button"
                     onClick={() => {
                       void loadHealth();
                     }}
-                    className="mt-1.5 cursor-pointer rounded bg-red-500/20 px-2 py-0.5 font-medium hover:bg-red-500/30"
+                    className="mt-1.5 cursor-pointer rounded bg-amber-500/20 px-2 py-0.5 font-medium hover:bg-amber-500/30"
                   >
-                    Retry check
+                    Retry Git detection
                   </button>
-                )}
-              </div>
-            )}
+                </div>
+              )}
 
-            {health.kind === "ready" && !health.data.git.available && (
-              <div
-                role="status"
-                className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-200"
-              >
-                <p>{health.data.git.diagnostic}</p>
+              <div className="sg-border space-y-0.5 border-t pt-2.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    void loadHealth();
-                  }}
-                  className="mt-1.5 cursor-pointer rounded bg-amber-500/20 px-2 py-0.5 font-medium hover:bg-amber-500/30"
+                  onClick={() => setActiveNav("mcp")}
+                  className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                    activeNav === "mcp" ? "sg-nav-active" : "sg-nav-idle"
+                  }`}
                 >
-                  Retry Git detection
+                  <Cpu className="h-4 w-4 shrink-0" />
+                  <span>MCP Server</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveNav("settings")}
+                  className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                    activeNav === "settings" ? "sg-nav-active" : "sg-nav-idle"
+                  }`}
+                >
+                  <Settings className="h-4 w-4 shrink-0" />
+                  <span>Settings</span>
+                </button>
+              </div>
+            </div>
+          </aside>
+
+          {/* Center Pane */}
+          <main className="min-w-0 flex-1 overflow-y-auto px-6 py-5">
+            {actionError && (
+              <div
+                role="alert"
+                className="mb-4 flex items-center justify-between rounded-md border border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-600 dark:text-red-200"
+              >
+                <span className="flex items-center gap-2">
+                  <ShieldAlert className="h-4 w-4 text-red-400" />
+                  <strong className="uppercase">{actionError.code}</strong>:{" "}
+                  {actionError.safeMessage}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActionError(null)}
+                  className="cursor-pointer rounded px-2 py-0.5 hover:bg-red-500/20"
+                >
+                  Dismiss
                 </button>
               </div>
             )}
 
-            <div className="sg-border space-y-0.5 border-t pt-2.5">
-              <button
-                type="button"
-                onClick={() => setActiveNav("mcp")}
-                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
-                  activeNav === "mcp" ? "sg-nav-active" : "sg-nav-idle"
-                }`}
-              >
-                <Cpu className="h-4 w-4 shrink-0" />
-                <span>MCP Server</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveNav("settings")}
-                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
-                  activeNav === "settings" ? "sg-nav-active" : "sg-nav-idle"
-                }`}
-              >
-                <Settings className="h-4 w-4 shrink-0" />
-                <span>Settings</span>
-              </button>
-            </div>
-          </div>
-        </aside>
-
-        {/* Center Pane */}
-        <main className="min-w-0 flex-1 overflow-y-auto px-6 py-5">
-          {actionError && (
-            <div
-              role="alert"
-              className="mb-4 flex items-center justify-between rounded-md border border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-600 dark:text-red-200"
-            >
-              <span className="flex items-center gap-2">
-                <ShieldAlert className="h-4 w-4 text-red-400" />
-                <strong className="uppercase">{actionError.code}</strong>: {actionError.safeMessage}
-              </span>
-              <button
-                type="button"
-                onClick={() => setActionError(null)}
-                className="cursor-pointer rounded px-2 py-0.5 hover:bg-red-500/20"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {actionNotice && (
-            <div className="mb-4 flex items-center gap-2 rounded-md border border-[var(--sg-accent)]/40 bg-[var(--sg-accent)]/10 px-4 py-2 text-xs text-[var(--sg-accent)]">
-              <Check className="h-4 w-4" />
-              <span>{actionNotice}</span>
-            </div>
-          )}
-
-          {activeNav === "activity" ? (
-            <ActivityView
-              rows={snapshot.rows}
-              workspaceLabel={activeWorkspace.label}
-              busyAction={busyAction}
-              onRefresh={() => {
-                void runMutation("Refreshing…", refreshAllCheckouts, "Status refreshed.");
-              }}
-              onSelectRepo={handleSelectRow}
-            />
-          ) : activeNav === "search" ? (
-            <SearchView
-              onOpenInIde={(itemId) => void handleLaunch(itemId, "vscode")}
-              onOpenMatch={(itemId, path, lineNumber) =>
-                void handleOpenSearchResult(itemId, path, lineNumber)
-              }
-            />
-          ) : activeNav === "providers" ? (
-            <div className="mx-auto max-w-3xl space-y-5">
-              <div>
-                <h2 className="text-lg font-semibold sg-text-strong">Connected Providers</h2>
-                <p className="text-sm sg-text-muted">
-                  Connect GitHub or GitLab (including self-managed HTTPS hosts). Tokens are never
-                  written to SQLite.
-                </p>
+            {actionNotice && (
+              <div className="mb-4 flex items-center gap-2 rounded-md border border-[var(--sg-accent)]/40 bg-[var(--sg-accent)]/10 px-4 py-2 text-xs text-[var(--sg-accent)]">
+                <Check className="h-4 w-4" />
+                <span>{actionNotice}</span>
               </div>
+            )}
 
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const url = provUrl.trim();
-                  if (!url.startsWith("https://")) {
-                    setActionError({
-                      code: "invalid_input",
-                      safeMessage: "HTTPS Instance URL must start with https://",
-                      retryable: false,
-                    });
-                    return;
-                  }
-                  const tok = provToken.trim();
-                  if (!tok) {
-                    setActionError({
-                      code: "authentication",
-                      safeMessage:
-                        "Personal Access Token is required to verify and authenticate your account.",
-                      retryable: false,
-                    });
-                    return;
-                  }
-                  const lbl = provLabel.trim();
-                  setProvToken("");
-                  void runMutation(
-                    "Verifying token…",
-                    () => connectProviderAccount(provKind, url, lbl, tok),
-                    `Authenticated and connected ${provKind} account.`,
-                  ).then(() => {
-                    setProvLabel("");
-                  });
+            {activeNav === "activity" ? (
+              <ActivityView
+                rows={snapshot.rows}
+                workspaceLabel={activeWorkspace.label}
+                busyAction={busyAction}
+                onRefresh={() => {
+                  void runMutation("Refreshing…", refreshAllCheckouts, "Status refreshed.");
                 }}
-                className="space-y-3 rounded-lg border sg-border sg-card p-5"
-              >
-                <h3 className="text-sm font-semibold sg-text-strong">
-                  Authenticate provider account
-                </h3>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs sg-text-muted">Provider</label>
-                    <select
-                      value={provKind}
-                      onChange={(e) => {
-                        const v = e.currentTarget.value as "github" | "gitlab";
-                        setProvKind(v);
-                        setProvUrl(
-                          v === "github" ? "https://api.github.com" : "https://gitlab.com",
-                        );
-                      }}
-                      className="sg-input w-full rounded-md border px-3 py-1.5 text-xs focus:outline-none"
-                    >
-                      <option value="github">GitHub</option>
-                      <option value="gitlab">GitLab</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs sg-text-muted">HTTPS Instance URL</label>
-                    <input
-                      value={provUrl}
-                      onChange={(e) => setProvUrl(e.currentTarget.value)}
-                      className="font-mono-tabular sg-input w-full rounded-md border px-3 py-1.5 text-xs focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs sg-text-muted">
-                      Personal Access Token (required)
-                    </label>
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      value={provToken}
-                      onChange={(e) => setProvToken(e.currentTarget.value)}
-                      placeholder={provKind === "github" ? "ghp_… or github_pat_…" : "glpat-…"}
-                      className="font-mono-tabular sg-input w-full rounded-md border px-3 py-1.5 text-xs focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs sg-text-muted">
-                      Account label (optional)
-                    </label>
-                    <input
-                      value={provLabel}
-                      onChange={(e) => setProvLabel(e.currentTarget.value)}
-                      placeholder="e.g. Work GitHub"
-                      className="sg-input w-full rounded-md border px-3 py-1.5 text-xs focus:outline-none"
-                    />
-                  </div>
-                </div>
-                <p className="sg-text-muted text-[11px]">
-                  {provKind === "github"
-                    ? "Use a fine-grained token with read-only Contents access. SpiderGit reads your repository list and clones with it; it never pushes. Anything wider than read-only Contents is more access than the app needs."
-                    : "Use a token with read_api and read_repository scope. SpiderGit reads your project list and clones with it; it never pushes."}
-                </p>
-                <p className="sg-text-faint text-[11px]">
-                  Verified live against{" "}
-                  {provKind === "github" ? "GitHub /user" : "GitLab /api/v4/user"} and encrypted
-                  with Windows DPAPI (never stored in SQLite).
-                </p>
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={busyAction !== null}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md sg-btn-primary px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60"
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    {busyAction === "Verifying token…" ? "Verifying token…" : "Verify & connect"}
-                  </button>
-                </div>
-              </form>
-
-              <section className="rounded-lg border sg-border sg-card p-5">
-                <h3 className="mb-3 text-sm font-semibold sg-text-strong">Active accounts</h3>
-                {snapshot.accounts.length === 0 ? (
-                  <p className="text-xs sg-text-faint">No provider accounts connected yet.</p>
-                ) : (
-                  <ul className="space-y-2">
-                    {snapshot.accounts.map((acc) => (
-                      <ProviderAccountRow
-                        key={acc.id}
-                        account={acc}
-                        identity={providerIdentities[acc.id] ?? null}
-                        onDisconnect={() => {
-                          void runMutation(
-                            "Disconnecting…",
-                            () => disconnectProviderAccount(acc.id),
-                            `Disconnected "${acc.label}".`,
-                          );
-                        }}
-                      />
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              <GithubPublicPanel roots={snapshot.roots} />
-            </div>
-          ) : activeNav === "mcp" ? (
-            <div className="mx-auto max-w-3xl space-y-4">
-              <div className="flex items-start justify-between gap-4">
+                onSelectRepo={handleSelectRow}
+              />
+            ) : activeNav === "search" ? (
+              <SearchView
+                onOpenInIde={(itemId) => void handleLaunch(itemId, "vscode")}
+                onOpenMatch={(itemId, path, lineNumber) =>
+                  void handleOpenSearchResult(itemId, path, lineNumber)
+                }
+              />
+            ) : activeNav === "providers" ? (
+              <div className="mx-auto max-w-3xl space-y-5">
                 <div>
-                  <h2 className="text-lg font-semibold sg-text-strong">
-                    Read-Only Rust MCP Server
-                  </h2>
-                  <p className="mt-0.5 text-sm sg-text-muted">
-                    Standalone <code className="font-mono-tabular sg-text">spidergit-mcp.exe</code>{" "}
-                    (official <code className="font-mono-tabular sg-text">rmcp</code> stdio) — works
-                    while SpiderGit desktop is closed, zero Node.js required.
+                  <h2 className="text-lg font-semibold sg-text-strong">Connected Providers</h2>
+                  <p className="text-sm sg-text-muted">
+                    Connect GitHub or GitLab (including self-managed HTTPS hosts). Tokens are never
+                    written to SQLite.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(MCP_CONFIG_SNIPPET);
-                    setCopiedMcp(true);
-                    setTimeout(() => setCopiedMcp(false), 1800);
-                  }}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md sg-btn-primary px-3 py-1.5 text-xs font-semibold transition"
-                >
-                  {copiedMcp ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copiedMcp ? "Copied JSON" : "Copy Claude config"}
-                </button>
-              </div>
-              <pre className="font-mono-tabular overflow-x-auto rounded-lg border sg-border sg-chrome p-4 text-xs leading-relaxed text-[var(--sg-accent)]">
-                {MCP_CONFIG_SNIPPET}
-              </pre>
-            </div>
-          ) : activeNav === "settings" || snapshot.roots.length === 0 ? (
-            <div className="mx-auto max-w-3xl space-y-5">
-              <RootPicker
-                existingRoots={snapshot.roots.map((r) => r.displayPath)}
-                onRegister={(draft) => {
-                  void runMutation("Scanning…", () =>
-                    registerAndScanRoot(draft.path, draft.depth),
-                  ).then(() => setActiveNav("all"));
-                }}
-              />
 
-              <section aria-label="Appearance" className="sg-card rounded-lg border p-5">
-                <h3 className="sg-text-strong mb-3 flex items-center gap-2 text-sm font-semibold">
-                  <Sun className="h-4 w-4 text-[var(--sg-accent)]" />
-                  Appearance
-                </h3>
-                <ThemePicker activeId={themeId} onSelect={setThemeId} />
-                <div className="sg-border mt-5 border-t pt-4">
-                  <h4 className="sg-text-strong mb-2 flex items-center gap-2 text-xs font-semibold">
-                    Background
-                  </h4>
-                  <BackgroundControls
-                    state={appearance}
-                    imageUrl={
-                      appearance.imageAvailable && backgroundImageUrl !== null
-                        ? backgroundImageUrl
-                        : DEFAULT_BACKGROUND_IMAGE
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const url = provUrl.trim();
+                    if (!url.startsWith("https://")) {
+                      setActionError({
+                        code: "invalid_input",
+                        safeMessage: "HTTPS Instance URL must start with https://",
+                        retryable: false,
+                      });
+                      return;
                     }
-                    disabled={busyAction !== null}
-                    onSelectSource={(source) => {
-                      void runMutation(
-                        "Saving background\u2026",
-                        () => saveAppearanceBackground(source),
-                        source === "image"
-                          ? "The app paints the picture behind the window."
-                          : "Windows draws the acrylic backdrop.",
-                      ).then(() => refreshAppearance());
+                    const tok = provToken.trim();
+                    if (!tok) {
+                      setActionError({
+                        code: "authentication",
+                        safeMessage:
+                          "Personal Access Token is required to verify and authenticate your account.",
+                        retryable: false,
+                      });
+                      return;
+                    }
+                    const lbl = provLabel.trim();
+                    setProvToken("");
+                    void runMutation(
+                      "Verifying token…",
+                      () => connectProviderAccount(provKind, url, lbl, tok),
+                      `Authenticated and connected ${provKind} account.`,
+                    ).then(() => {
+                      setProvLabel("");
+                    });
+                  }}
+                  className="space-y-3 rounded-lg border sg-border sg-card p-5"
+                >
+                  <h3 className="text-sm font-semibold sg-text-strong">
+                    Authenticate provider account
+                  </h3>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs sg-text-muted">Provider</label>
+                      <select
+                        value={provKind}
+                        onChange={(e) => {
+                          const v = e.currentTarget.value as "github" | "gitlab";
+                          setProvKind(v);
+                          setProvUrl(
+                            v === "github" ? "https://api.github.com" : "https://gitlab.com",
+                          );
+                        }}
+                        className="sg-input w-full rounded-md border px-3 py-1.5 text-xs focus:outline-none"
+                      >
+                        <option value="github">GitHub</option>
+                        <option value="gitlab">GitLab</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs sg-text-muted">HTTPS Instance URL</label>
+                      <input
+                        value={provUrl}
+                        onChange={(e) => setProvUrl(e.currentTarget.value)}
+                        className="font-mono-tabular sg-input w-full rounded-md border px-3 py-1.5 text-xs focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs sg-text-muted">
+                        Personal Access Token (required)
+                      </label>
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={provToken}
+                        onChange={(e) => setProvToken(e.currentTarget.value)}
+                        placeholder={provKind === "github" ? "ghp_… or github_pat_…" : "glpat-…"}
+                        className="font-mono-tabular sg-input w-full rounded-md border px-3 py-1.5 text-xs focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs sg-text-muted">
+                        Account label (optional)
+                      </label>
+                      <input
+                        value={provLabel}
+                        onChange={(e) => setProvLabel(e.currentTarget.value)}
+                        placeholder="e.g. Work GitHub"
+                        className="sg-input w-full rounded-md border px-3 py-1.5 text-xs focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                  <p className="sg-text-muted text-[11px]">
+                    {provKind === "github"
+                      ? "Use a fine-grained token with read-only Contents access. SpiderGit reads your repository list and clones with it; it never pushes. Anything wider than read-only Contents is more access than the app needs."
+                      : "Use a token with read_api and read_repository scope. SpiderGit reads your project list and clones with it; it never pushes."}
+                  </p>
+                  <p className="sg-text-faint text-[11px]">
+                    Verified live against{" "}
+                    {provKind === "github" ? "GitHub /user" : "GitLab /api/v4/user"} and encrypted
+                    with Windows DPAPI (never stored in SQLite).
+                  </p>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={busyAction !== null}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md sg-btn-primary px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      {busyAction === "Verifying token…" ? "Verifying token…" : "Verify & connect"}
+                    </button>
+                  </div>
+                </form>
+
+                <section className="rounded-lg border sg-border sg-card p-5">
+                  <h3 className="mb-3 text-sm font-semibold sg-text-strong">Active accounts</h3>
+                  {snapshot.accounts.length === 0 ? (
+                    <p className="text-xs sg-text-faint">No provider accounts connected yet.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {snapshot.accounts.map((acc) => (
+                        <ProviderAccountRow
+                          key={acc.id}
+                          account={acc}
+                          identity={providerIdentities[acc.id] ?? null}
+                          onDisconnect={() => {
+                            void runMutation(
+                              "Disconnecting…",
+                              () => disconnectProviderAccount(acc.id),
+                              `Disconnected "${acc.label}".`,
+                            );
+                          }}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                </section>
+
+                <GithubPublicPanel roots={snapshot.roots} />
+              </div>
+            ) : activeNav === "mcp" ? (
+              <div className="mx-auto max-w-3xl space-y-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h2 className="text-lg font-semibold sg-text-strong">
+                      Read-Only Rust MCP Server
+                    </h2>
+                    <p className="mt-0.5 text-sm sg-text-muted">
+                      Standalone{" "}
+                      <code className="font-mono-tabular sg-text">spidergit-mcp.exe</code> (official{" "}
+                      <code className="font-mono-tabular sg-text">rmcp</code> stdio) — works while
+                      SpiderGit desktop is closed, zero Node.js required.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(MCP_CONFIG_SNIPPET);
+                      setCopiedMcp(true);
+                      setTimeout(() => setCopiedMcp(false), 1800);
                     }}
-                    onPickImage={() => {
-                      void pickImageFile().then((picked) => {
-                        if (picked === null) return;
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md sg-btn-primary px-3 py-1.5 text-xs font-semibold transition"
+                  >
+                    {copiedMcp ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {copiedMcp ? "Copied JSON" : "Copy Claude config"}
+                  </button>
+                </div>
+                <pre className="font-mono-tabular overflow-x-auto rounded-lg border sg-border sg-chrome p-4 text-xs leading-relaxed text-[var(--sg-accent)]">
+                  {MCP_CONFIG_SNIPPET}
+                </pre>
+              </div>
+            ) : activeNav === "settings" || snapshot.roots.length === 0 ? (
+              <div className="mx-auto max-w-3xl space-y-5">
+                <RootPicker
+                  existingRoots={snapshot.roots.map((r) => r.displayPath)}
+                  onRegister={(draft) => {
+                    void runMutation("Scanning…", () =>
+                      registerAndScanRoot(draft.path, draft.depth),
+                    ).then(() => setActiveNav("all"));
+                  }}
+                />
+
+                <section aria-label="Appearance" className="sg-card rounded-lg border p-5">
+                  <h3 className="sg-text-strong mb-3 flex items-center gap-2 text-sm font-semibold">
+                    <Sun className="h-4 w-4 text-[var(--sg-accent)]" />
+                    Appearance
+                  </h3>
+                  <ThemePicker activeId={themeId} onSelect={setThemeId} />
+                  <div className="sg-border mt-5 border-t pt-4">
+                    <h4 className="sg-text-strong mb-2 flex items-center gap-2 text-xs font-semibold">
+                      Background
+                    </h4>
+                    <BackgroundControls
+                      state={appearance}
+                      imageUrl={
+                        appearance.imageAvailable && backgroundImageUrl !== null
+                          ? backgroundImageUrl
+                          : DEFAULT_BACKGROUND_IMAGE
+                      }
+                      disabled={busyAction !== null}
+                      onSelectSource={(source) => {
                         void runMutation(
                           "Saving background\u2026",
-                          () => saveAppearanceBackground("image", picked),
-                          "Background image updated.",
+                          () => saveAppearanceBackground(source),
+                          source === "image"
+                            ? "The app paints the picture behind the window."
+                            : "Windows draws the acrylic backdrop.",
                         ).then(() => refreshAppearance());
-                      });
-                    }}
-                    onUseDefault={() => {
-                      void runMutation(
-                        "Saving background\u2026",
-                        () => saveAppearanceBackground("image", ""),
-                        "Back to the shipped default background.",
-                      ).then(() => refreshAppearance());
-                    }}
-                  />
-                  <div className="sg-border mt-4 border-t pt-4">
-                    <h4 className="sg-text-strong mb-2 flex items-center gap-2 text-xs font-semibold">
-                      Glass controls
-                    </h4>
-                    <GlassControls backdrop={backdrop} source={backdropSource} />
+                      }}
+                      onPickImage={() => {
+                        void pickImageFile().then((picked) => {
+                          if (picked === null) return;
+                          void runMutation(
+                            "Saving background\u2026",
+                            () => saveAppearanceBackground("image", picked),
+                            "Background image updated.",
+                          ).then(() => refreshAppearance());
+                        });
+                      }}
+                      onUseDefault={() => {
+                        void runMutation(
+                          "Saving background\u2026",
+                          () => saveAppearanceBackground("image", ""),
+                          "Back to the shipped default background.",
+                        ).then(() => refreshAppearance());
+                      }}
+                    />
+                    <div className="sg-border mt-4 border-t pt-4">
+                      <h4 className="sg-text-strong mb-2 flex items-center gap-2 text-xs font-semibold">
+                        Glass controls
+                      </h4>
+                      <GlassControls backdrop={backdrop} source={backdropSource} />
+                    </div>
                   </div>
-                </div>
-              </section>
-
-              <LauncherSettingsPanel />
-
-              {snapshot.roots.length > 0 && (
-                <section className="rounded-lg border sg-border sg-card p-5">
-                  <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold sg-text-strong">
-                    <HardDrive className="h-4 w-4 text-[var(--sg-accent)]" />
-                    Registered roots ({activeWorkspace.label})
-                  </h3>
-                  {busyAction !== null && (
-                    <p className="mb-2 text-[11px] sg-text-faint">
-                      Detach and Trust stay disabled until “{busyAction}” finishes, so they never
-                      look dead without saying why.
-                    </p>
-                  )}
-                  <ul className="space-y-2.5">
-                    {snapshot.roots.map((root) => (
-                      <li
-                        key={root.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-md border sg-border sg-canvas px-3.5 py-2.5"
-                      >
-                        <div>
-                          <bdi className="font-mono-tabular text-xs font-medium sg-text-strong">
-                            {root.displayPath}
-                          </bdi>
-                          <p className="mt-0.5 text-[11px] sg-text-muted">
-                            Depth {root.depth} · {root.itemCount} item(s)
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={() => {
-                              void runMutation("Scanning…", () => trustRootAndScan(root.id)).then(
-                                () => setActiveNav("all"),
-                              );
-                            }}
-                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md sg-btn-primary px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50"
-                          >
-                            <ShieldCheck className="h-3.5 w-3.5" />
-                            Trust all &amp; scan
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={() => {
-                              void runMutation("Detaching…", () => detachRoot(root.id));
-                            }}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-md border sg-border-strong px-2.5 py-1.5 text-xs sg-text-muted transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-300"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            Detach
-                          </button>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
                 </section>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-3.5">
-              {/* Row 1 — Color-Coded Repo Health Minimap Strip (syncs to active filter) */}
-              {filteredRows.length > 0 && (
-                <div
-                  aria-label="Repository health minimap"
-                  className="flex flex-wrap items-center gap-1"
-                >
-                  {filteredRows.map((row) => {
-                    const primary = repoHealthSegments(row)[0] ?? {
-                      color: "var(--sg-ok)",
-                      label: "synced",
-                    };
-                    const isSelected = row.id === selectedItemId;
-                    const compactPill = filteredRows.length > 30;
-                    return (
-                      <button
-                        key={row.id}
-                        type="button"
-                        title={`${row.name} · ${row.status?.branchHead ?? row.trust} · ${primary.label}`}
-                        aria-label={`Jump to ${row.name} (${primary.label})`}
-                        onClick={() => handleSelectRow(row)}
-                        style={primary.striped ? undefined : { backgroundColor: primary.color }}
-                        className={`${compactPill ? "h-2 w-4" : "h-2.5 w-6"} cursor-pointer rounded-sm transition hover:scale-y-125 ${
-                          primary.striped ? "sg-hazard-stripe" : ""
-                        } ${
-                          isSelected
-                            ? "ring-2 ring-offset-1 ring-[var(--sg-accent)]"
-                            : row.trust === "untrusted"
-                              ? "opacity-55 hover:opacity-100"
-                              : "opacity-90 hover:opacity-100"
-                        }`}
-                      />
-                    );
-                  })}
-                </div>
-              )}
 
-              {/* One-click Trust & Scan All banner when untrusted checkouts exist */}
-              {kpis.untrustedCount > 0 && snapshot.roots.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs">
-                  <span className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
-                    <ShieldCheck className="h-4 w-4 shrink-0" />
-                    <span>
-                      <strong>{kpis.untrustedCount}</strong> discovered{" "}
-                      {kpis.untrustedCount === 1 ? "repository needs" : "repositories need"} trust
-                      before live Git status colors (dirty / ahead / behind / synced) can be read.
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => {
-                      void runMutation(
-                        "Scanning all…",
-                        async () => {
-                          let latest = snapshot;
-                          for (const root of snapshot.roots) {
-                            latest = await trustRootAndScan(root.id);
-                          }
-                          return latest;
-                        },
-                        `Trusted and scanned ${kpis.untrustedCount} repositories.`,
-                      );
-                    }}
-                    className="sg-btn-primary inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold transition disabled:opacity-60"
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    {busyAction === "Scanning all…"
-                      ? "Scanning all…"
-                      : `Trust & scan all (${kpis.untrustedCount})`}
-                  </button>
-                </div>
-              )}
+                <LauncherSettingsPanel />
 
-              {/* Row 2 — Clickable Stat Filter Pills + Color-Coded #Group Tags + Action Buttons */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveNav("all");
-                    setOnlyChangedOrSync(false);
-                    setSelectedGroup("all");
-                    setStatusFilter("all");
-                  }}
-                  className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${
-                    activeNav === "all" &&
-                    statusFilter === "all" &&
-                    !onlyChangedOrSync &&
-                    selectedGroup === "all"
-                      ? "sg-border-strong ring-1 ring-[var(--sg-border-strong)]"
-                      : ""
-                  }`}
-                >
-                  <span className="font-mono-tabular sg-text-strong font-semibold">
-                    {kpis.totalRepos}
-                  </span>
-                  <span className="sg-text-muted">repos</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setStatusFilter(statusFilter === "dirty" ? "all" : "dirty")}
-                  className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${
-                    statusFilter === "dirty" ? "ring-1 ring-amber-500/70" : ""
-                  }`}
-                >
-                  <span className="font-mono-tabular font-semibold text-amber-600 dark:text-amber-400">
-                    {kpis.localChangesRepos}
-                  </span>
-                  <span className="sg-text-muted">with changes</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setStatusFilter(statusFilter === "behind" ? "all" : "behind")}
-                  className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${
-                    statusFilter === "behind" ? "ring-1 ring-violet-500/70" : ""
-                  }`}
-                >
-                  <span className="font-mono-tabular font-semibold text-violet-600 dark:text-violet-400">
-                    {kpis.behindRepos}
-                  </span>
-                  <span className="sg-text-muted">behind</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setStatusFilter(statusFilter === "ahead" ? "all" : "ahead")}
-                  className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${
-                    statusFilter === "ahead" ? "ring-1 ring-sky-500/70" : ""
-                  }`}
-                >
-                  <span className="font-mono-tabular font-semibold text-sky-600 dark:text-sky-400">
-                    {kpis.aheadRepos}
-                  </span>
-                  <span className="sg-text-muted">ahead</span>
-                </button>
-
-                {kpis.stashesRepos > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setStatusFilter(statusFilter === "stashes" ? "all" : "stashes")}
-                    className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${
-                      statusFilter === "stashes" ? "ring-1 ring-purple-500/70" : ""
-                    }`}
-                  >
-                    <span className="font-mono-tabular font-semibold text-purple-600 dark:text-purple-400">
-                      {kpis.stashesRepos}
-                    </span>
-                    <span className="sg-text-muted">with stashes</span>
-                  </button>
+                {snapshot.roots.length > 0 && (
+                  <section className="rounded-lg border sg-border sg-card p-5">
+                    <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold sg-text-strong">
+                      <HardDrive className="h-4 w-4 text-[var(--sg-accent)]" />
+                      Registered roots ({activeWorkspace.label})
+                    </h3>
+                    {busyAction !== null && (
+                      <p className="mb-2 text-[11px] sg-text-faint">
+                        Detach and Trust stay disabled until “{busyAction}” finishes, so they never
+                        look dead without saying why.
+                      </p>
+                    )}
+                    <ul className="space-y-2.5">
+                      {snapshot.roots.map((root) => (
+                        <li
+                          key={root.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-md border sg-border sg-canvas px-3.5 py-2.5"
+                        >
+                          <div>
+                            <bdi className="font-mono-tabular text-xs font-medium sg-text-strong">
+                              {root.displayPath}
+                            </bdi>
+                            <p className="mt-0.5 text-[11px] sg-text-muted">
+                              Depth {root.depth} · {root.itemCount} item(s)
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => {
+                                void runMutation("Scanning…", () => trustRootAndScan(root.id)).then(
+                                  () => setActiveNav("all"),
+                                );
+                              }}
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md sg-btn-primary px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50"
+                            >
+                              <ShieldCheck className="h-3.5 w-3.5" />
+                              Trust all &amp; scan
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => {
+                                void runMutation("Detaching…", () => detachRoot(root.id));
+                              }}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-md border sg-border-strong px-2.5 py-1.5 text-xs sg-text-muted transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-300"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Detach
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
                 )}
-
-                <button
-                  type="button"
-                  onClick={() => setStatusFilter(statusFilter === "issues" ? "all" : "issues")}
-                  className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${
-                    statusFilter === "issues" ? "ring-1 ring-red-500/70" : ""
-                  }`}
-                >
-                  <span className="font-mono-tabular font-semibold text-red-600 dark:text-red-400">
-                    {kpis.attentionCount}
-                  </span>
-                  <span className="sg-text-muted">issues</span>
-                </button>
-
-                {availableGroups.length > 0 && (
-                  <>
-                    <span className="sg-border mx-1 h-4 border-l" aria-hidden="true" />
-                    {availableGroups.slice(0, 6).map((g) => {
-                      const col = groupColor(g);
-                      const active = selectedGroup === g;
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                {/* Row 1 — Color-Coded Repo Health Minimap Strip (syncs to active filter) */}
+                {filteredRows.length > 0 && (
+                  <div
+                    aria-label="Repository health minimap"
+                    className="flex flex-wrap items-center gap-1"
+                  >
+                    {filteredRows.map((row) => {
+                      const primary = repoHealthSegments(row)[0] ?? {
+                        color: "var(--sg-ok)",
+                        label: "synced",
+                      };
+                      const isSelected = row.id === selectedItemId;
+                      const compactPill = filteredRows.length > 30;
                       return (
                         <button
-                          key={g}
+                          key={row.id}
                           type="button"
-                          onClick={() => setSelectedGroup(active ? "all" : g)}
-                          className={`inline-flex h-7 cursor-pointer items-center rounded-full border px-2.5 text-[11px] font-medium transition ${
-                            active ? col.tint : `sg-pill sg-pill-btn ${col.text}`
+                          title={`${row.name} · ${row.status?.branchHead ?? row.trust} · ${primary.label}`}
+                          aria-label={`Jump to ${row.name} (${primary.label})`}
+                          onClick={() => handleSelectRow(row)}
+                          style={primary.striped ? undefined : { backgroundColor: primary.color }}
+                          className={`${compactPill ? "h-2 w-4" : "h-2.5 w-6"} cursor-pointer rounded-sm transition hover:scale-y-125 ${
+                            primary.striped ? "sg-hazard-stripe" : ""
+                          } ${
+                            isSelected
+                              ? "ring-2 ring-offset-1 ring-[var(--sg-accent)]"
+                              : row.trust === "untrusted"
+                                ? "opacity-55 hover:opacity-100"
+                                : "opacity-90 hover:opacity-100"
                           }`}
-                        >
-                          #{g}
-                        </button>
+                        />
                       );
                     })}
-                  </>
+                  </div>
                 )}
 
-                <div className="ml-auto flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => {
-                      void runMutation("Refreshing…", refreshAllCheckouts, "Status refreshed.");
-                    }}
-                    className="sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:opacity-60"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${busyAction ? "animate-spin" : ""}`} />
-                    {busyAction ?? "Refresh"}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => {
-                      void runMutation("Syncing all…", fetchAllCheckouts, "Fetched all remotes.");
-                    }}
-                    className="sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:opacity-60"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Sync All
-                  </button>
-
-                  {(busyAction === "Refreshing…" || busyAction === "Syncing all…") && (
+                {/* One-click Trust & Scan All banner when untrusted checkouts exist */}
+                {kpis.untrustedCount > 0 && snapshot.roots.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs">
+                    <span className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
+                      <ShieldCheck className="h-4 w-4 shrink-0" />
+                      <span>
+                        <strong>{kpis.untrustedCount}</strong> discovered{" "}
+                        {kpis.untrustedCount === 1 ? "repository needs" : "repositories need"} trust
+                        before live Git status colors (dirty / ahead / behind / synced) can be read.
+                      </span>
+                    </span>
                     <button
                       type="button"
+                      disabled={busyAction !== null}
                       onClick={() => {
-                        void cancelJob(busyAction === "Refreshing…" ? "refresh_all" : "fetch_all");
+                        void runMutation(
+                          "Scanning all…",
+                          async () => {
+                            let latest = snapshot;
+                            for (const root of snapshot.roots) {
+                              latest = await trustRootAndScan(root.id);
+                            }
+                            return latest;
+                          },
+                          `Trusted and scanned ${kpis.untrustedCount} repositories.`,
+                        );
                       }}
-                      title="Stop the in-progress batch operation"
-                      className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-red-500/40 px-2.5 text-xs font-medium text-red-500 transition hover:bg-red-500/10"
+                      className="sg-btn-primary inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold transition disabled:opacity-60"
                     >
-                      <Square className="h-3.5 w-3.5" />
-                      Stop
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      {busyAction === "Scanning all…"
+                        ? "Scanning all…"
+                        : `Trust & scan all (${kpis.untrustedCount})`}
                     </button>
-                  )}
+                  </div>
+                )}
 
+                {/* Row 2 — Clickable Stat Filter Pills + Color-Coded #Group Tags + Action Buttons */}
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={busyAction !== null}
-                    title={
-                      busyAction !== null
-                        ? `Cloning waits until “${busyAction}” finishes`
-                        : "Clone a repository into one of your roots"
-                    }
-                    onClick={() => setCloneModalOpen(true)}
-                    className="sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:opacity-60"
-                  >
-                    <GitBranch className="h-3.5 w-3.5" />
-                    Clone…
-                  </button>
-                  {busyAction !== null && (
-                    <span className="sg-text-faint text-[11px]">waits for “{busyAction}”</span>
-                  )}
-
-                  <button
-                    type="button"
-                    aria-pressed={selectMode}
-                    onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-                    className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition ${
-                      selectMode ? "sg-nav-active" : ""
+                    onClick={() => {
+                      setActiveNav("all");
+                      setOnlyChangedOrSync(false);
+                      setSelectedGroup("all");
+                      setStatusFilter("all");
+                    }}
+                    className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${
+                      activeNav === "all" &&
+                      statusFilter === "all" &&
+                      !onlyChangedOrSync &&
+                      selectedGroup === "all"
+                        ? "sg-border-strong ring-1 ring-[var(--sg-border-strong)]"
+                        : ""
                     }`}
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    {selectMode ? "Cancel select" : "Select"}
+                    <span className="font-mono-tabular sg-text-strong font-semibold">
+                      {kpis.totalRepos}
+                    </span>
+                    <span className="sg-text-muted">repos</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => setActiveNav("settings")}
-                    className="sg-btn-primary inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2.5 text-xs font-semibold transition"
+                    onClick={() => setStatusFilter(statusFilter === "dirty" ? "all" : "dirty")}
+                    className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${
+                      statusFilter === "dirty" ? "ring-1 ring-amber-500/70" : ""
+                    }`}
                   >
-                    <Plus className="h-3.5 w-3.5" />
-                    Add
+                    <span className="font-mono-tabular font-semibold text-amber-600 dark:text-amber-400">
+                      {kpis.localChangesRepos}
+                    </span>
+                    <span className="sg-text-muted">with changes</span>
                   </button>
-                </div>
-              </div>
 
-              {/* Row 3 — Search, Sort, View Mode */}
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative min-w-[200px] flex-1 max-w-md">
-                  <Search className="sg-text-faint pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2" />
-                  <input
-                    ref={searchInputRef}
-                    type="search"
-                    aria-label="Search projects"
-                    placeholder="Search repos, paths, branches..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="sg-input h-8 w-full rounded-md border pr-14 pl-8 text-xs transition focus:outline-none"
-                  />
-                  {searchQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter(statusFilter === "behind" ? "all" : "behind")}
+                    className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${
+                      statusFilter === "behind" ? "ring-1 ring-violet-500/70" : ""
+                    }`}
+                  >
+                    <span className="font-mono-tabular font-semibold text-violet-600 dark:text-violet-400">
+                      {kpis.behindRepos}
+                    </span>
+                    <span className="sg-text-muted">behind</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter(statusFilter === "ahead" ? "all" : "ahead")}
+                    className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${
+                      statusFilter === "ahead" ? "ring-1 ring-sky-500/70" : ""
+                    }`}
+                  >
+                    <span className="font-mono-tabular font-semibold text-sky-600 dark:text-sky-400">
+                      {kpis.aheadRepos}
+                    </span>
+                    <span className="sg-text-muted">ahead</span>
+                  </button>
+
+                  {kpis.stashesRepos > 0 && (
                     <button
                       type="button"
-                      aria-label="Clear search"
-                      onClick={() => setSearchQuery("")}
-                      className="sg-text-muted absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      title="Open Quick Switcher (Ctrl+K)"
-                      onClick={() => setSwitcherOpen(true)}
-                      className="font-mono-tabular sg-badge absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer rounded px-1.5 py-0.5 text-[10px]"
-                    >
-                      Ctrl+K
-                    </button>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setSort("name")}
-                  title="Toggle Project name sort order"
-                  className="sg-pill sg-pill-btn inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition"
-                >
-                  <span>Project</span>
-                  {sortField === "name" &&
-                    (sortAsc ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
-                </button>
-
-                <select
-                  aria-label="Sort repositories by"
-                  value={sortField}
-                  onChange={(e) => setSort(e.target.value as "name" | "branch" | "status")}
-                  className="sg-input h-8 cursor-pointer rounded-md border px-2.5 text-xs focus:outline-none"
-                >
-                  <option value="name">Sort: Name</option>
-                  <option value="branch">Sort: Branch</option>
-                  <option value="status">Sort: Status</option>
-                </select>
-
-                {/* Segmented View Mode Switcher (Grid / Compact / Table) */}
-                <div
-                  role="group"
-                  aria-label="View mode"
-                  className="sg-pill ml-auto inline-flex h-8 items-center rounded-md border p-0.5"
-                >
-                  {(
-                    [
-                      ["grid", "Grid", LayoutGrid],
-                      ["compact", "Compact", Rows3],
-                      ["table", "Table", LayoutList],
-                    ] as const
-                  ).map(([mode, label, Icon]) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      aria-pressed={viewMode === mode}
-                      onClick={() => setViewMode(mode)}
-                      className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded px-2.5 text-xs font-medium transition ${
-                        viewMode === mode ? "sg-badge sg-text-strong" : "sg-text-muted sg-row"
+                      onClick={() =>
+                        setStatusFilter(statusFilter === "stashes" ? "all" : "stashes")
+                      }
+                      className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${
+                        statusFilter === "stashes" ? "ring-1 ring-purple-500/70" : ""
                       }`}
                     >
-                      <Icon className="h-3.5 w-3.5" />
-                      {label}
+                      <span className="font-mono-tabular font-semibold text-purple-600 dark:text-purple-400">
+                        {kpis.stashesRepos}
+                      </span>
+                      <span className="sg-text-muted">with stashes</span>
                     </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Multi-View Repository Display (Grid / Compact / Table) */}
-              {filteredRows.length === 0 ? (
-                <div className="sg-card rounded-lg border border-dashed py-14 text-center">
-                  {activeNav === "starred" && pinnedRows.length === 0 ? (
-                    <>
-                      <Star className="sg-text-faint mx-auto mb-3 h-6 w-6" />
-                      <p className="sg-text-strong text-sm font-semibold">Nothing starred yet</p>
-                      <p className="sg-text-muted mt-1 text-xs">
-                        Click the star on a repository card to keep it here and at the top of the
-                        board.
-                      </p>
-                    </>
-                  ) : (
-                    <p className="sg-text-muted text-sm">
-                      No repositories match the current filter.
-                    </p>
                   )}
-                  {(searchQuery ||
-                    selectedGroup !== "all" ||
-                    statusFilter !== "all" ||
-                    onlyChangedOrSync) && (
+
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter(statusFilter === "issues" ? "all" : "issues")}
+                    className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${
+                      statusFilter === "issues" ? "ring-1 ring-red-500/70" : ""
+                    }`}
+                  >
+                    <span className="font-mono-tabular font-semibold text-red-600 dark:text-red-400">
+                      {kpis.attentionCount}
+                    </span>
+                    <span className="sg-text-muted">issues</span>
+                  </button>
+
+                  {availableGroups.length > 0 && (
+                    <>
+                      <span className="sg-border mx-1 h-4 border-l" aria-hidden="true" />
+                      {availableGroups.slice(0, 6).map((g) => {
+                        const col = groupColor(g);
+                        const active = selectedGroup === g;
+                        return (
+                          <button
+                            key={g}
+                            type="button"
+                            onClick={() => setSelectedGroup(active ? "all" : g)}
+                            className={`inline-flex h-7 cursor-pointer items-center rounded-full border px-2.5 text-[11px] font-medium transition ${
+                              active ? col.tint : `sg-pill sg-pill-btn ${col.text}`
+                            }`}
+                          >
+                            #{g}
+                          </button>
+                        );
+                      })}
+                    </>
+                  )}
+
+                  <div className="ml-auto flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
+                      disabled={busyAction !== null}
                       onClick={() => {
-                        setSearchQuery("");
-                        setSelectedGroup("all");
-                        setStatusFilter("all");
-                        setOnlyChangedOrSync(false);
+                        void runMutation("Refreshing…", refreshAllCheckouts, "Status refreshed.");
                       }}
-                      className="sg-pill sg-pill-btn mt-3 cursor-pointer rounded-md border px-3 py-1.5 text-xs"
+                      className="sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:opacity-60"
                     >
-                      Clear filters
+                      <RefreshCw className={`h-3.5 w-3.5 ${busyAction ? "animate-spin" : ""}`} />
+                      {busyAction ?? "Refresh"}
                     </button>
-                  )}
+
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        void runMutation("Syncing all…", fetchAllCheckouts, "Fetched all remotes.");
+                      }}
+                      className="sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:opacity-60"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Sync All
+                    </button>
+
+                    {(busyAction === "Refreshing…" || busyAction === "Syncing all…") && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void cancelJob(
+                            busyAction === "Refreshing…" ? "refresh_all" : "fetch_all",
+                          );
+                        }}
+                        title="Stop the in-progress batch operation"
+                        className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-red-500/40 px-2.5 text-xs font-medium text-red-500 transition hover:bg-red-500/10"
+                      >
+                        <Square className="h-3.5 w-3.5" />
+                        Stop
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      title={
+                        busyAction !== null
+                          ? `Cloning waits until “${busyAction}” finishes`
+                          : "Clone a repository into one of your roots"
+                      }
+                      onClick={() => setCloneModalOpen(true)}
+                      className="sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:opacity-60"
+                    >
+                      <GitBranch className="h-3.5 w-3.5" />
+                      Clone…
+                    </button>
+                    {busyAction !== null && (
+                      <span className="sg-text-faint text-[11px]">waits for “{busyAction}”</span>
+                    )}
+
+                    <button
+                      type="button"
+                      aria-pressed={selectMode}
+                      onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+                      className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition ${
+                        selectMode ? "sg-nav-active" : ""
+                      }`}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {selectMode ? "Cancel select" : "Select"}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveNav("settings")}
+                      className="sg-btn-primary inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2.5 text-xs font-semibold transition"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add
+                    </button>
+                  </div>
                 </div>
-              ) : viewMode === "grid" ? (
-                (() => {
-                  const pinnedFiltered = filteredRows.filter((r) => r.pinned);
-                  const unpinnedGrouped: Array<[string, InventoryRow[]]> = [];
-                  const map = new Map<string, InventoryRow[]>();
-                  for (const row of filteredRows) {
-                    if (row.pinned && activeNav !== "starred") continue;
-                    const g = parentGroupName(row.displayPath);
-                    const list = map.get(g);
-                    if (list) list.push(row);
-                    else map.set(g, [row]);
-                  }
-                  for (const entry of Array.from(map.entries()).sort((a, b) =>
-                    a[0].localeCompare(b[0]),
-                  )) {
-                    unpinnedGrouped.push(entry);
-                  }
 
-                  const renderCard = (row: InventoryRow) => {
-                    const isSelected = row.id === selectedItemId;
-                    const s = row.status;
-                    const uncommittedCount = s ? s.staged + s.unstaged + s.untrackedEntries : 0;
-                    const hasRemote = Boolean(s?.upstream);
-                    const groupName = parentGroupName(row.displayPath);
-                    const col = groupColor(groupName);
-                    const healthSegs = repoHealthSegments(row);
+                {/* Row 3 — Search, Sort, View Mode */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative min-w-[200px] flex-1 max-w-md">
+                    <Search className="sg-text-faint pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2" />
+                    <input
+                      ref={searchInputRef}
+                      type="search"
+                      aria-label="Search projects"
+                      placeholder="Search repos, paths, branches..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="sg-input h-8 w-full rounded-md border pr-14 pl-8 text-xs transition focus:outline-none"
+                    />
+                    {searchQuery ? (
+                      <button
+                        type="button"
+                        aria-label="Clear search"
+                        onClick={() => setSearchQuery("")}
+                        className="sg-text-muted absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        title="Open Quick Switcher (Ctrl+K)"
+                        onClick={() => setSwitcherOpen(true)}
+                        className="font-mono-tabular sg-badge absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer rounded px-1.5 py-0.5 text-[10px]"
+                      >
+                        Ctrl+K
+                      </button>
+                    )}
+                  </div>
 
-                    return (
-                      <article
-                        key={row.id}
-                        onClick={() => handleSelectRow(row)}
-                        style={{ borderLeftColor: col.hex, borderLeftWidth: "3px" }}
-                        className={`sg-card sg-card-interactive group relative flex min-h-[180px] cursor-pointer flex-col justify-between overflow-hidden rounded-lg border transition ${
-                          isSelected ? "ring-1 ring-[var(--sg-accent)]" : ""
+                  <button
+                    type="button"
+                    onClick={() => setSort("name")}
+                    title="Toggle Project name sort order"
+                    className="sg-pill sg-pill-btn inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition"
+                  >
+                    <span>Project</span>
+                    {sortField === "name" &&
+                      (sortAsc ? (
+                        <ArrowUp className="h-3 w-3" />
+                      ) : (
+                        <ArrowDown className="h-3 w-3" />
+                      ))}
+                  </button>
+
+                  <select
+                    aria-label="Sort repositories by"
+                    value={sortField}
+                    onChange={(e) => setSort(e.target.value as "name" | "branch" | "status")}
+                    className="sg-input h-8 cursor-pointer rounded-md border px-2.5 text-xs focus:outline-none"
+                  >
+                    <option value="name">Sort: Name</option>
+                    <option value="branch">Sort: Branch</option>
+                    <option value="status">Sort: Status</option>
+                  </select>
+
+                  {/* Segmented View Mode Switcher (Grid / Compact / Table) */}
+                  <div
+                    role="group"
+                    aria-label="View mode"
+                    className="sg-pill ml-auto inline-flex h-8 items-center rounded-md border p-0.5"
+                  >
+                    {(
+                      [
+                        ["grid", "Grid", LayoutGrid],
+                        ["compact", "Compact", Rows3],
+                        ["table", "Table", LayoutList],
+                      ] as const
+                    ).map(([mode, label, Icon]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        aria-pressed={viewMode === mode}
+                        onClick={() => setViewMode(mode)}
+                        className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded px-2.5 text-xs font-medium transition ${
+                          viewMode === mode ? "sg-badge sg-text-strong" : "sg-text-muted sg-row"
                         }`}
                       >
-                        <div className="space-y-2.5 p-4 pb-3">
-                          {/* Header: Color-Tinted Monogram Avatar + Name/Path + Pin */}
-                          <div className="flex items-start justify-between gap-2.5">
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              {selectMode && (
-                                <input
-                                  type="checkbox"
-                                  aria-label={`Select ${row.name}`}
-                                  checked={selectedBatchIds.includes(row.id)}
-                                  onClick={(e) => e.stopPropagation()}
-                                  onChange={() => toggleBatchSelection(row.id)}
-                                  className="shrink-0 accent-[var(--sg-accent)]"
-                                />
-                              )}
-                              <span
-                                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border text-xs font-bold tracking-tight ${col.tint}`}
-                              >
-                                {repoMonogram(row.name)}
-                              </span>
-                              <div className="min-w-0">
-                                <h3 className="sg-text-strong truncate text-[14px] font-semibold leading-snug">
-                                  <bdi>{row.name}</bdi>
-                                </h3>
-                                <p
-                                  title={row.displayPath}
-                                  className="font-mono-tabular sg-text-faint truncate text-[11px]"
+                        <Icon className="h-3.5 w-3.5" />
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Multi-View Repository Display (Grid / Compact / Table) */}
+                {filteredRows.length === 0 ? (
+                  <div className="sg-card rounded-lg border border-dashed py-14 text-center">
+                    {activeNav === "starred" && pinnedRows.length === 0 ? (
+                      <>
+                        <Star className="sg-text-faint mx-auto mb-3 h-6 w-6" />
+                        <p className="sg-text-strong text-sm font-semibold">Nothing starred yet</p>
+                        <p className="sg-text-muted mt-1 text-xs">
+                          Click the star on a repository card to keep it here and at the top of the
+                          board.
+                        </p>
+                      </>
+                    ) : (
+                      <p className="sg-text-muted text-sm">
+                        No repositories match the current filter.
+                      </p>
+                    )}
+                    {(searchQuery ||
+                      selectedGroup !== "all" ||
+                      statusFilter !== "all" ||
+                      onlyChangedOrSync) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery("");
+                          setSelectedGroup("all");
+                          setStatusFilter("all");
+                          setOnlyChangedOrSync(false);
+                        }}
+                        className="sg-pill sg-pill-btn mt-3 cursor-pointer rounded-md border px-3 py-1.5 text-xs"
+                      >
+                        Clear filters
+                      </button>
+                    )}
+                  </div>
+                ) : viewMode === "grid" ? (
+                  (() => {
+                    const pinnedFiltered = filteredRows.filter((r) => r.pinned);
+                    const unpinnedGrouped: Array<[string, InventoryRow[]]> = [];
+                    const map = new Map<string, InventoryRow[]>();
+                    for (const row of filteredRows) {
+                      if (row.pinned && activeNav !== "starred") continue;
+                      const g = parentGroupName(row.displayPath);
+                      const list = map.get(g);
+                      if (list) list.push(row);
+                      else map.set(g, [row]);
+                    }
+                    for (const entry of Array.from(map.entries()).sort((a, b) =>
+                      a[0].localeCompare(b[0]),
+                    )) {
+                      unpinnedGrouped.push(entry);
+                    }
+
+                    const renderCard = (row: InventoryRow) => {
+                      const isSelected = row.id === selectedItemId;
+                      const s = row.status;
+                      const uncommittedCount = s ? s.staged + s.unstaged + s.untrackedEntries : 0;
+                      const hasRemote = Boolean(s?.upstream);
+                      const groupName = parentGroupName(row.displayPath);
+                      const col = groupColor(groupName);
+                      const healthSegs = repoHealthSegments(row);
+
+                      return (
+                        <article
+                          key={row.id}
+                          onClick={() => handleSelectRow(row)}
+                          style={{ borderLeftColor: col.hex, borderLeftWidth: "3px" }}
+                          className={`sg-card sg-card-interactive group relative flex min-h-[180px] cursor-pointer flex-col justify-between overflow-hidden rounded-lg border transition ${
+                            isSelected ? "ring-1 ring-[var(--sg-accent)]" : ""
+                          }`}
+                        >
+                          <div className="space-y-2.5 p-4 pb-3">
+                            {/* Header: Color-Tinted Monogram Avatar + Name/Path + Pin */}
+                            <div className="flex items-start justify-between gap-2.5">
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                {selectMode && (
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Select ${row.name}`}
+                                    checked={selectedBatchIds.includes(row.id)}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={() => toggleBatchSelection(row.id)}
+                                    className="shrink-0 accent-[var(--sg-accent)]"
+                                  />
+                                )}
+                                <span
+                                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border text-xs font-bold tracking-tight ${col.tint}`}
                                 >
-                                  <bdi>{compactPath(row.displayPath)}</bdi>
-                                </p>
+                                  {repoMonogram(row.name)}
+                                </span>
+                                <div className="min-w-0">
+                                  <h3 className="sg-text-strong truncate text-[14px] font-semibold leading-snug">
+                                    <bdi>{row.name}</bdi>
+                                  </h3>
+                                  <p
+                                    title={row.displayPath}
+                                    className="font-mono-tabular sg-text-faint truncate text-[11px]"
+                                  >
+                                    <bdi>{compactPath(row.displayPath)}</bdi>
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  title={
+                                    hiddenIds.includes(row.id)
+                                      ? `Unhide ${row.name}`
+                                      : `Hide ${row.name}`
+                                  }
+                                  aria-label={
+                                    hiddenIds.includes(row.id)
+                                      ? `Unhide ${row.name}`
+                                      : `Hide ${row.name}`
+                                  }
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleHidden(row.id);
+                                  }}
+                                  className="sg-text-faint cursor-pointer p-0.5 opacity-0 transition group-hover:opacity-100 hover:sg-text-strong"
+                                >
+                                  {hiddenIds.includes(row.id) ? (
+                                    <Eye className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <EyeOff className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  title={row.pinned ? `Unstar ${row.name}` : `Star ${row.name}`}
+                                  aria-label={
+                                    row.pinned ? `Unstar ${row.name}` : `Star ${row.name}`
+                                  }
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void runMutation("Saving star…", () =>
+                                      saveItemAnnotation(row.id, row.note ?? "", !row.pinned),
+                                    );
+                                  }}
+                                  className={`cursor-pointer p-0.5 transition ${
+                                    row.pinned
+                                      ? "text-amber-400"
+                                      : "sg-text-faint opacity-60 hover:text-amber-400 hover:opacity-100"
+                                  }`}
+                                >
+                                  <Star
+                                    className={`h-3.5 w-3.5 ${row.pinned ? "fill-amber-400" : ""}`}
+                                  />
+                                </button>
                               </div>
                             </div>
-                            <div className="flex shrink-0 items-center gap-0.5">
+
+                            {/* Version + Lifecycle Badge (active / experimental / maintenance) */}
+                            {(row.version || row.lifecycle) && (
+                              <div className="flex items-center gap-2 text-[11px]">
+                                {row.version && (
+                                  <span className="font-mono-tabular sg-text-muted font-medium">
+                                    {row.version}
+                                  </span>
+                                )}
+                                {row.lifecycle && (
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                      row.lifecycle === "active"
+                                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                        : row.lifecycle === "experimental"
+                                          ? "bg-violet-500/15 text-violet-700 dark:text-violet-300"
+                                          : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                    }`}
+                                  >
+                                    {row.lifecycle}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Calm Git status row */}
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                              {row.trust === "untrusted" && row.kind === "checkout" ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void runMutation("Trusting…", () => trustItemAndScan(row.id));
+                                  }}
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300"
+                                >
+                                  <ShieldCheck className="h-3 w-3" />
+                                  Trust &amp; scan
+                                </button>
+                              ) : row.kind === "plain_folder" ? (
+                                <span className="sg-text-muted inline-flex items-center gap-1.5">
+                                  <Folder className="h-3.5 w-3.5" />
+                                  Plain folder
+                                </span>
+                              ) : s ? (
+                                <>
+                                  <span className="font-mono-tabular sg-text inline-flex items-center gap-1 font-medium">
+                                    <GitBranch className="sg-text-faint h-3 w-3" />
+                                    <bdi>{s.detached ? "detached" : (s.branchHead ?? "HEAD")}</bdi>
+                                  </span>
+                                  {uncommittedCount > 0 ? (
+                                    <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                                      <Pencil className="h-3 w-3" />
+                                      {uncommittedCount} changed
+                                    </span>
+                                  ) : !hasRemote ? (
+                                    <span className="sg-text-muted inline-flex items-center gap-1">
+                                      <CloudOff className="h-3 w-3" />
+                                      local only
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                                      <CheckCircle2 className="h-3 w-3" />
+                                      in sync
+                                    </span>
+                                  )}
+                                  {(s.ahead ?? 0) > 0 && (
+                                    <span className="font-mono-tabular text-[11px] font-medium text-sky-600 dark:text-sky-400">
+                                      ↑{s.ahead}
+                                    </span>
+                                  )}
+                                  {(s.behind ?? 0) > 0 && (
+                                    <span className="font-mono-tabular text-[11px] font-medium text-violet-600 dark:text-violet-400">
+                                      ↓{s.behind}
+                                    </span>
+                                  )}
+                                  {s.stashCount > 0 && (
+                                    <span className="rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-600 dark:text-violet-300">
+                                      {s.stashCount} stash
+                                    </span>
+                                  )}
+                                  {s.conflicts > 0 && (
+                                    <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] font-medium text-red-600 dark:text-red-300">
+                                      !{s.conflicts}
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="sg-text-faint">{row.trust}</span>
+                              )}
+                            </div>
+
+                            {/* Detected Stack, Type, Cadence, and Remote/Local Pills */}
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              {row.category && (
+                                <span className="sg-badge rounded px-1.5 py-0.5 font-medium">
+                                  {row.category}
+                                </span>
+                              )}
+                              {row.projectType && (
+                                <span className="sg-badge rounded px-1.5 py-0.5">
+                                  {row.projectType}
+                                </span>
+                              )}
+                              {row.cadence && (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 font-medium ${
+                                    row.cadence === "daily"
+                                      ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                                      : row.cadence === "weekly"
+                                        ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                                        : "sg-badge"
+                                  }`}
+                                >
+                                  {row.cadence}
+                                </span>
+                              )}
+                              {row.kind === "checkout" && s && (
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${
+                                    hasRemote
+                                      ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                      : "bg-red-500/12 text-red-700 dark:text-red-300"
+                                  }`}
+                                >
+                                  {hasRemote ? (
+                                    <>
+                                      <Cloud className="h-3 w-3" />
+                                      remote
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Monitor className="h-3 w-3" />
+                                      local
+                                    </>
+                                  )}
+                                </span>
+                              )}
+                              <span className={`font-medium ${col.text}`}>#{groupName}</span>
+                            </div>
+
+                            {/* Auto-detected Description (from package.json / Cargo.toml / README) or User Note */}
+                            {(row.note?.trim() || row.description) && (
+                              <p
+                                title={row.note?.trim() || row.description || undefined}
+                                className="sg-text-muted line-clamp-2 text-xs leading-relaxed"
+                              >
+                                <bdi>{row.note?.trim() ? row.note : row.description}</bdi>
+                              </p>
+                            )}
+
+                            {/* Latest Commit Subject + Relative Time (Repo Board style) */}
+                            {row.lastCommitSubject && (
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span title={row.lastCommitSubject} className="sg-text truncate">
+                                  <bdi>{row.lastCommitSubject}</bdi>
+                                </span>
+                                <span className="sg-text-faint shrink-0">
+                                  {formatShortRelativeDate(row.lastCommitEpoch, row.scannedAt)}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Fast-Action Footer (Open + VS Code + Terminal + Remote Web + Copy + Pull/Push/Fetch) */}
+                          <div className="sg-border flex items-center justify-between border-t px-4 py-2 text-[11px]">
+                            <div className="flex items-center gap-1">
                               <button
                                 type="button"
-                                title={
-                                  hiddenIds.includes(row.id)
-                                    ? `Unhide ${row.name}`
-                                    : `Hide ${row.name}`
-                                }
-                                aria-label={
-                                  hiddenIds.includes(row.id)
-                                    ? `Unhide ${row.name}`
-                                    : `Hide ${row.name}`
-                                }
+                                title={`Open the inspector for ${row.name}`}
+                                aria-label={`Open the inspector for ${row.name}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  toggleHidden(row.id);
+                                  handleSelectRow(row);
                                 }}
-                                className="sg-text-faint cursor-pointer p-0.5 opacity-0 transition group-hover:opacity-100 hover:sg-text-strong"
+                                className="sg-pill sg-pill-btn inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition"
                               >
-                                {hiddenIds.includes(row.id) ? (
-                                  <Eye className="h-3.5 w-3.5" />
+                                <ChevronRight className="h-3 w-3" />
+                                Open
+                              </button>
+                              <button
+                                type="button"
+                                title="Open in VS Code"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleLaunch(row.id, "vscode");
+                                }}
+                                className="sg-row sg-text-muted cursor-pointer rounded p-1 hover:sg-text-strong"
+                              >
+                                <Code2 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Open Terminal"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleLaunch(row.id, "terminal");
+                                }}
+                                className="sg-row sg-text-muted cursor-pointer rounded p-1 hover:sg-text-strong"
+                              >
+                                <Terminal className="h-3.5 w-3.5" />
+                              </button>
+                              {row.remoteWebUrl && (
+                                <button
+                                  type="button"
+                                  title={`Open remote: ${row.remoteWebUrl}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleLaunch(row.id, "remote");
+                                  }}
+                                  className="sg-row sg-text-muted cursor-pointer rounded p-1 hover:sg-text-strong"
+                                >
+                                  <Globe className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                title="Copy local path"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void navigator.clipboard?.writeText(row.displayPath);
+                                  setCopiedId(row.id);
+                                  setTimeout(() => setCopiedId(null), 1500);
+                                }}
+                                className="sg-row sg-text-muted cursor-pointer rounded p-1 hover:sg-text-strong"
+                              >
+                                {copiedId === row.id ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-500" />
                                 ) : (
-                                  <EyeOff className="h-3.5 w-3.5" />
+                                  <Copy className="h-3.5 w-3.5" />
                                 )}
                               </button>
-                              <button
-                                type="button"
-                                title={row.pinned ? `Unstar ${row.name}` : `Star ${row.name}`}
-                                aria-label={row.pinned ? `Unstar ${row.name}` : `Star ${row.name}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void runMutation("Saving star…", () =>
-                                    saveItemAnnotation(row.id, row.note ?? "", !row.pinned),
-                                  );
-                                }}
-                                className={`cursor-pointer p-0.5 transition ${
-                                  row.pinned
-                                    ? "text-amber-400"
-                                    : "sg-text-faint opacity-60 hover:text-amber-400 hover:opacity-100"
-                                }`}
-                              >
-                                <Star
-                                  className={`h-3.5 w-3.5 ${row.pinned ? "fill-amber-400" : ""}`}
-                                />
-                              </button>
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                              {!row.lastCommitSubject && (
+                                <span className="sg-text-faint mr-0.5">
+                                  {formatShortRelativeDate(row.lastCommitEpoch, row.scannedAt)}
+                                </span>
+                              )}
+                              {row.kind === "checkout" &&
+                                row.trust === "trusted" &&
+                                (s?.behind ?? 0) > 0 && (
+                                  <button
+                                    type="button"
+                                    title={`Pull (${s?.behind} behind)`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void runMutation(
+                                        "Pulling…",
+                                        () => pullFastForward(row.id),
+                                        `Pulled ${row.name}.`,
+                                      );
+                                    }}
+                                    className="sg-row cursor-pointer rounded p-1 text-amber-600 dark:text-amber-400"
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              {row.kind === "checkout" &&
+                                row.trust === "trusted" &&
+                                (s?.ahead ?? 0) > 0 && (
+                                  <button
+                                    type="button"
+                                    title={`Push (${s?.ahead} ahead)`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void runMutation(
+                                        "Preparing review…",
+                                        () => startPushPreview(row.id),
+                                        `Pushed ${row.name}.`,
+                                      );
+                                    }}
+                                    className="sg-row cursor-pointer rounded p-1 text-sky-600 dark:text-sky-400"
+                                  >
+                                    <Upload className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              {row.kind === "checkout" && row.trust === "trusted" && (
+                                <button
+                                  type="button"
+                                  title="Fetch"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void runMutation("Fetching…", () => fetchItem(row.id));
+                                  }}
+                                  className="sg-row sg-text-muted cursor-pointer rounded p-1 hover:sg-text-strong"
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                </button>
+                              )}
                             </div>
                           </div>
 
-                          {/* Version + Lifecycle Badge (active / experimental / maintenance) */}
-                          {(row.version || row.lifecycle) && (
-                            <div className="flex items-center gap-2 text-[11px]">
-                              {row.version && (
-                                <span className="font-mono-tabular sg-text-muted font-medium">
-                                  {row.version}
-                                </span>
-                              )}
-                              {row.lifecycle && (
-                                <span
-                                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                    row.lifecycle === "active"
-                                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                      : row.lifecycle === "experimental"
-                                        ? "bg-violet-500/15 text-violet-700 dark:text-violet-300"
-                                        : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                                  }`}
-                                >
-                                  {row.lifecycle}
-                                </span>
-                              )}
-                            </div>
-                          )}
+                          {/* Bottom Multi-Segment Health Color Bar */}
+                          <div className="flex h-[3px] w-full">
+                            {healthSegs.map((seg, idx) => (
+                              <span
+                                key={`${row.id}-seg-${idx}`}
+                                style={seg.striped ? undefined : { backgroundColor: seg.color }}
+                                className={`h-full flex-1 ${seg.striped ? "sg-hazard-stripe" : ""}`}
+                              />
+                            ))}
+                          </div>
+                        </article>
+                      );
+                    };
 
-                          {/* Calm Git status row */}
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                            {row.trust === "untrusted" && row.kind === "checkout" ? (
+                    return (
+                      <div className="space-y-5">
+                        {/* Pinned Section fixed at top (Repo Board style) */}
+                        {pinnedFiltered.length > 0 && activeNav !== "starred" && (
+                          <section className="space-y-2.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleGroup("__pinned__")}
+                              className="sg-text-muted flex cursor-pointer items-center gap-2 text-xs font-medium hover:sg-text-strong"
+                            >
+                              {collapsedGroups.includes("__pinned__") ? (
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              )}
+                              <Pin className="h-3.5 w-3.5 text-amber-400" />
+                              <span className="sg-text-strong font-semibold">Pinned</span>
+                              <span className="font-mono-tabular sg-text-faint">
+                                {pinnedFiltered.length}
+                              </span>
+                            </button>
+                            {!collapsedGroups.includes("__pinned__") && (
+                              <div className="sg-repo-grid grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+                                {pinnedFiltered.map(renderCard)}
+                              </div>
+                            )}
+                          </section>
+                        )}
+
+                        {/* Color-Dotted Collapsible Group Sections */}
+                        {unpinnedGrouped.map(([group, rows]) => {
+                          const isCollapsed = collapsedGroups.includes(group);
+                          const col = groupColor(group);
+                          return (
+                            <section key={group} className="space-y-2.5">
                               <button
                                 type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void runMutation("Trusting…", () => trustItemAndScan(row.id));
-                                }}
-                                className="inline-flex cursor-pointer items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300"
+                                onClick={() => toggleGroup(group)}
+                                className="sg-text-muted flex cursor-pointer items-center gap-2 text-xs font-medium hover:sg-text-strong"
                               >
-                                <ShieldCheck className="h-3 w-3" />
-                                Trust &amp; scan
-                              </button>
-                            ) : row.kind === "plain_folder" ? (
-                              <span className="sg-text-muted inline-flex items-center gap-1.5">
-                                <Folder className="h-3.5 w-3.5" />
-                                Plain folder
-                              </span>
-                            ) : s ? (
-                              <>
-                                <span className="font-mono-tabular sg-text inline-flex items-center gap-1 font-medium">
-                                  <GitBranch className="sg-text-faint h-3 w-3" />
-                                  <bdi>{s.detached ? "detached" : (s.branchHead ?? "HEAD")}</bdi>
-                                </span>
-                                {uncommittedCount > 0 ? (
-                                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
-                                    <Pencil className="h-3 w-3" />
-                                    {uncommittedCount} changed
-                                  </span>
-                                ) : !hasRemote ? (
-                                  <span className="sg-text-muted inline-flex items-center gap-1">
-                                    <CloudOff className="h-3 w-3" />
-                                    local only
-                                  </span>
+                                {isCollapsed ? (
+                                  <ChevronRight className="h-3.5 w-3.5" />
                                 ) : (
-                                  <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                                    <CheckCircle2 className="h-3 w-3" />
-                                    in sync
-                                  </span>
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                )}
+                                <span
+                                  style={{ backgroundColor: col.hex }}
+                                  className="h-2.5 w-2.5 rounded-full"
+                                />
+                                <span className="sg-text-strong font-semibold">{group}</span>
+                                <span className="font-mono-tabular sg-text-faint">
+                                  {rows.length}
+                                </span>
+                              </button>
+                              {!isCollapsed && (
+                                <div className="sg-repo-grid grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+                                  {rows.map(renderCard)}
+                                </div>
+                              )}
+                            </section>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()
+                ) : viewMode === "compact" ? (
+                  <div className="sg-table divide-y divide-[var(--sg-border)] overflow-hidden rounded-lg border text-xs">
+                    {filteredRows.map((row) => {
+                      const s = row.status;
+                      const isSelected = row.id === selectedItemId;
+                      return (
+                        <div
+                          key={row.id}
+                          onClick={() => handleSelectRow(row)}
+                          className={`flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2 transition ${
+                            isSelected ? "sg-row-selected" : "sg-row"
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            {selectMode && (
+                              <input
+                                type="checkbox"
+                                aria-label={`Select ${row.name}`}
+                                checked={selectedBatchIds.includes(row.id)}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={() => toggleBatchSelection(row.id)}
+                                className="shrink-0 accent-[var(--sg-accent)]"
+                              />
+                            )}
+                            <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--sg-accent)]" />
+                            <span className="sg-text-strong truncate font-semibold">
+                              <bdi>{row.name}</bdi>
+                            </span>
+                            {s?.branchHead && (
+                              <span className="font-mono-tabular sg-text-muted text-[11px]">
+                                {s.branchHead}
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-mono-tabular flex shrink-0 items-center gap-2 text-[11px]">
+                            {s ? (
+                              <>
+                                {s.staged > 0 && (
+                                  <span className="text-emerald-500">+{s.staged}</span>
+                                )}
+                                {s.unstaged > 0 && (
+                                  <span className="text-amber-500">~{s.unstaged}</span>
+                                )}
+                                {s.untrackedEntries > 0 && (
+                                  <span className="sg-text-muted">?{s.untrackedEntries}</span>
                                 )}
                                 {(s.ahead ?? 0) > 0 && (
-                                  <span className="font-mono-tabular text-[11px] font-medium text-sky-600 dark:text-sky-400">
-                                    ↑{s.ahead}
-                                  </span>
+                                  <span className="text-[var(--sg-accent)]">↑{s.ahead}</span>
                                 )}
                                 {(s.behind ?? 0) > 0 && (
-                                  <span className="font-mono-tabular text-[11px] font-medium text-violet-600 dark:text-violet-400">
-                                    ↓{s.behind}
-                                  </span>
-                                )}
-                                {s.stashCount > 0 && (
-                                  <span className="rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-600 dark:text-violet-300">
-                                    {s.stashCount} stash
-                                  </span>
-                                )}
-                                {s.conflicts > 0 && (
-                                  <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] font-medium text-red-600 dark:text-red-300">
-                                    !{s.conflicts}
-                                  </span>
+                                  <span className="text-[var(--sg-tag-1)]">↓{s.behind}</span>
                                 )}
                               </>
                             ) : (
                               <span className="sg-text-faint">{row.trust}</span>
                             )}
+                            <ChevronRight className="sg-text-faint h-3.5 w-3.5" />
                           </div>
-
-                          {/* Detected Stack, Type, Cadence, and Remote/Local Pills */}
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                            {row.category && (
-                              <span className="sg-badge rounded px-1.5 py-0.5 font-medium">
-                                {row.category}
-                              </span>
-                            )}
-                            {row.projectType && (
-                              <span className="sg-badge rounded px-1.5 py-0.5">
-                                {row.projectType}
-                              </span>
-                            )}
-                            {row.cadence && (
-                              <span
-                                className={`rounded px-1.5 py-0.5 font-medium ${
-                                  row.cadence === "daily"
-                                    ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                                    : row.cadence === "weekly"
-                                      ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
-                                      : "sg-badge"
-                                }`}
-                              >
-                                {row.cadence}
-                              </span>
-                            )}
-                            {row.kind === "checkout" && s && (
-                              <span
-                                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${
-                                  hasRemote
-                                    ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
-                                    : "bg-red-500/12 text-red-700 dark:text-red-300"
-                                }`}
-                              >
-                                {hasRemote ? (
-                                  <>
-                                    <Cloud className="h-3 w-3" />
-                                    remote
-                                  </>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="sg-table overflow-x-auto rounded-lg border">
+                    <table aria-label="Local projects" className="w-full border-collapse text-left">
+                      <thead>
+                        <tr className="sg-chrome sg-border sg-text-muted border-b text-[11px] font-medium">
+                          {selectMode && <th className="w-8 px-2 py-2.5" />}
+                          <th className="px-4 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => setSort("name")}
+                              className="inline-flex cursor-pointer items-center gap-1 hover:sg-text-strong"
+                            >
+                              Project
+                              {sortField === "name" &&
+                                (sortAsc ? (
+                                  <ArrowUp className="h-3 w-3" />
                                 ) : (
-                                  <>
-                                    <Monitor className="h-3 w-3" />
-                                    local
-                                  </>
-                                )}
-                              </span>
-                            )}
-                            <span className={`font-medium ${col.text}`}>#{groupName}</span>
-                          </div>
-
-                          {/* Auto-detected Description (from package.json / Cargo.toml / README) or User Note */}
-                          {(row.note?.trim() || row.description) && (
-                            <p
-                              title={row.note?.trim() || row.description || undefined}
-                              className="sg-text-muted line-clamp-2 text-xs leading-relaxed"
-                            >
-                              <bdi>{row.note?.trim() ? row.note : row.description}</bdi>
-                            </p>
-                          )}
-
-                          {/* Latest Commit Subject + Relative Time (Repo Board style) */}
-                          {row.lastCommitSubject && (
-                            <div className="flex items-center justify-between gap-2 text-[11px]">
-                              <span title={row.lastCommitSubject} className="sg-text truncate">
-                                <bdi>{row.lastCommitSubject}</bdi>
-                              </span>
-                              <span className="sg-text-faint shrink-0">
-                                {formatShortRelativeDate(row.lastCommitEpoch, row.scannedAt)}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Fast-Action Footer (Open + VS Code + Terminal + Remote Web + Copy + Pull/Push/Fetch) */}
-                        <div className="sg-border flex items-center justify-between border-t px-4 py-2 text-[11px]">
-                          <div className="flex items-center gap-1">
+                                  <ArrowDown className="h-3 w-3" />
+                                ))}
+                            </button>
+                          </th>
+                          <th className="px-3 py-2.5">
                             <button
                               type="button"
-                              title={`Open the inspector for ${row.name}`}
-                              aria-label={`Open the inspector for ${row.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleSelectRow(row);
-                              }}
-                              className="sg-pill sg-pill-btn inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition"
+                              onClick={() => setSort("branch")}
+                              className="inline-flex cursor-pointer items-center gap-1 hover:sg-text-strong"
                             >
-                              <ChevronRight className="h-3 w-3" />
-                              Open
+                              Branch
+                              {sortField === "branch" &&
+                                (sortAsc ? (
+                                  <ArrowUp className="h-3 w-3" />
+                                ) : (
+                                  <ArrowDown className="h-3 w-3" />
+                                ))}
                             </button>
-                            <button
-                              type="button"
-                              title="Open in VS Code"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleLaunch(row.id, "vscode");
-                              }}
-                              className="sg-row sg-text-muted cursor-pointer rounded p-1 hover:sg-text-strong"
-                            >
-                              <Code2 className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Open Terminal"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleLaunch(row.id, "terminal");
-                              }}
-                              className="sg-row sg-text-muted cursor-pointer rounded p-1 hover:sg-text-strong"
-                            >
-                              <Terminal className="h-3.5 w-3.5" />
-                            </button>
-                            {row.remoteWebUrl && (
-                              <button
-                                type="button"
-                                title={`Open remote: ${row.remoteWebUrl}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void handleLaunch(row.id, "remote");
-                                }}
-                                className="sg-row sg-text-muted cursor-pointer rounded p-1 hover:sg-text-strong"
-                              >
-                                <Globe className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              title="Copy local path"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void navigator.clipboard?.writeText(row.displayPath);
-                                setCopiedId(row.id);
-                                setTimeout(() => setCopiedId(null), 1500);
-                              }}
-                              className="sg-row sg-text-muted cursor-pointer rounded p-1 hover:sg-text-strong"
-                            >
-                              {copiedId === row.id ? (
-                                <Check className="h-3.5 w-3.5 text-emerald-500" />
-                              ) : (
-                                <Copy className="h-3.5 w-3.5" />
-                              )}
-                            </button>
-                          </div>
+                          </th>
+                          <th className="px-3 py-2.5">Last commit</th>
+                          <th className="px-3 py-2.5">Local changes</th>
+                          <th className="px-3 py-2.5">To push</th>
+                          <th className="px-3 py-2.5">To pull</th>
+                          <th className="px-3 py-2.5">Last scan</th>
+                          <th className="px-4 py-2.5 text-right" />
+                        </tr>
+                      </thead>
 
-                          <div className="flex items-center gap-1">
-                            {!row.lastCommitSubject && (
-                              <span className="sg-text-faint mr-0.5">
-                                {formatShortRelativeDate(row.lastCommitEpoch, row.scannedAt)}
-                              </span>
-                            )}
-                            {row.kind === "checkout" &&
-                              row.trust === "trusted" &&
-                              (s?.behind ?? 0) > 0 && (
-                                <button
-                                  type="button"
-                                  title={`Pull (${s?.behind} behind)`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void runMutation(
-                                      "Pulling…",
-                                      () => pullFastForward(row.id),
-                                      `Pulled ${row.name}.`,
-                                    );
-                                  }}
-                                  className="sg-row cursor-pointer rounded p-1 text-amber-600 dark:text-amber-400"
-                                >
-                                  <Download className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                            {row.kind === "checkout" &&
-                              row.trust === "trusted" &&
-                              (s?.ahead ?? 0) > 0 && (
-                                <button
-                                  type="button"
-                                  title={`Push (${s?.ahead} ahead)`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void runMutation(
-                                      "Preparing review…",
-                                      () => startPushPreview(row.id),
-                                      `Pushed ${row.name}.`,
-                                    );
-                                  }}
-                                  className="sg-row cursor-pointer rounded p-1 text-sky-600 dark:text-sky-400"
-                                >
-                                  <Upload className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                            {row.kind === "checkout" && row.trust === "trusted" && (
-                              <button
-                                type="button"
-                                title="Fetch"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void runMutation("Fetching…", () => fetchItem(row.id));
-                                }}
-                                className="sg-row sg-text-muted cursor-pointer rounded p-1 hover:sg-text-strong"
-                              >
-                                <RefreshCw className="h-3 w-3" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Bottom Multi-Segment Health Color Bar */}
-                        <div className="flex h-[3px] w-full">
-                          {healthSegs.map((seg, idx) => (
-                            <span
-                              key={`${row.id}-seg-${idx}`}
-                              style={seg.striped ? undefined : { backgroundColor: seg.color }}
-                              className={`h-full flex-1 ${seg.striped ? "sg-hazard-stripe" : ""}`}
-                            />
-                          ))}
-                        </div>
-                      </article>
-                    );
-                  };
-
-                  return (
-                    <div className="space-y-5">
-                      {/* Pinned Section fixed at top (Repo Board style) */}
-                      {pinnedFiltered.length > 0 && activeNav !== "starred" && (
-                        <section className="space-y-2.5">
-                          <button
-                            type="button"
-                            onClick={() => toggleGroup("__pinned__")}
-                            className="sg-text-muted flex cursor-pointer items-center gap-2 text-xs font-medium hover:sg-text-strong"
-                          >
-                            {collapsedGroups.includes("__pinned__") ? (
-                              <ChevronRight className="h-3.5 w-3.5" />
-                            ) : (
-                              <ChevronDown className="h-3.5 w-3.5" />
-                            )}
-                            <Pin className="h-3.5 w-3.5 text-amber-400" />
-                            <span className="sg-text-strong font-semibold">Pinned</span>
-                            <span className="font-mono-tabular sg-text-faint">
-                              {pinnedFiltered.length}
-                            </span>
-                          </button>
-                          {!collapsedGroups.includes("__pinned__") && (
-                            <div className="sg-repo-grid grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
-                              {pinnedFiltered.map(renderCard)}
-                            </div>
-                          )}
-                        </section>
-                      )}
-
-                      {/* Color-Dotted Collapsible Group Sections */}
-                      {unpinnedGrouped.map(([group, rows]) => {
-                        const isCollapsed = collapsedGroups.includes(group);
-                        const col = groupColor(group);
-                        return (
-                          <section key={group} className="space-y-2.5">
-                            <button
-                              type="button"
-                              onClick={() => toggleGroup(group)}
-                              className="sg-text-muted flex cursor-pointer items-center gap-2 text-xs font-medium hover:sg-text-strong"
-                            >
-                              {isCollapsed ? (
-                                <ChevronRight className="h-3.5 w-3.5" />
-                              ) : (
-                                <ChevronDown className="h-3.5 w-3.5" />
-                              )}
-                              <span
-                                style={{ backgroundColor: col.hex }}
-                                className="h-2.5 w-2.5 rounded-full"
-                              />
-                              <span className="sg-text-strong font-semibold">{group}</span>
-                              <span className="font-mono-tabular sg-text-faint">{rows.length}</span>
-                            </button>
-                            {!isCollapsed && (
-                              <div className="sg-repo-grid grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
-                                {rows.map(renderCard)}
-                              </div>
-                            )}
-                          </section>
-                        );
-                      })}
-                    </div>
-                  );
-                })()
-              ) : viewMode === "compact" ? (
-                <div className="sg-table divide-y divide-[var(--sg-border)] overflow-hidden rounded-lg border text-xs">
-                  {filteredRows.map((row) => {
-                    const s = row.status;
-                    const isSelected = row.id === selectedItemId;
-                    return (
-                      <div
-                        key={row.id}
-                        onClick={() => handleSelectRow(row)}
-                        className={`flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2 transition ${
-                          isSelected ? "sg-row-selected" : "sg-row"
-                        }`}
+                      <tbody
+                        onKeyDown={handleTableKeyDown}
+                        className="divide-y divide-[var(--sg-border)] text-xs"
                       >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          {selectMode && (
-                            <input
-                              type="checkbox"
-                              aria-label={`Select ${row.name}`}
-                              checked={selectedBatchIds.includes(row.id)}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={() => toggleBatchSelection(row.id)}
-                              className="shrink-0 accent-[var(--sg-accent)]"
-                            />
-                          )}
-                          <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--sg-accent)]" />
-                          <span className="sg-text-strong truncate font-semibold">
-                            <bdi>{row.name}</bdi>
-                          </span>
-                          {s?.branchHead && (
-                            <span className="font-mono-tabular sg-text-muted text-[11px]">
-                              {s.branchHead}
-                            </span>
-                          )}
-                        </div>
-                        <div className="font-mono-tabular flex shrink-0 items-center gap-2 text-[11px]">
-                          {s ? (
-                            <>
-                              {s.staged > 0 && (
-                                <span className="text-emerald-500">+{s.staged}</span>
-                              )}
-                              {s.unstaged > 0 && (
-                                <span className="text-amber-500">~{s.unstaged}</span>
-                              )}
-                              {s.untrackedEntries > 0 && (
-                                <span className="sg-text-muted">?{s.untrackedEntries}</span>
-                              )}
-                              {(s.ahead ?? 0) > 0 && (
-                                <span className="text-[var(--sg-accent)]">↑{s.ahead}</span>
-                              )}
-                              {(s.behind ?? 0) > 0 && (
-                                <span className="text-[var(--sg-tag-1)]">↓{s.behind}</span>
-                              )}
-                            </>
-                          ) : (
-                            <span className="sg-text-faint">{row.trust}</span>
-                          )}
-                          <ChevronRight className="sg-text-faint h-3.5 w-3.5" />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="sg-table overflow-x-auto rounded-lg border">
-                  <table aria-label="Local projects" className="w-full border-collapse text-left">
-                    <thead>
-                      <tr className="sg-chrome sg-border sg-text-muted border-b text-[11px] font-medium">
-                        {selectMode && <th className="w-8 px-2 py-2.5" />}
-                        <th className="px-4 py-2.5">
-                          <button
-                            type="button"
-                            onClick={() => setSort("name")}
-                            className="inline-flex cursor-pointer items-center gap-1 hover:sg-text-strong"
-                          >
-                            Project
-                            {sortField === "name" &&
-                              (sortAsc ? (
-                                <ArrowUp className="h-3 w-3" />
-                              ) : (
-                                <ArrowDown className="h-3 w-3" />
-                              ))}
-                          </button>
-                        </th>
-                        <th className="px-3 py-2.5">
-                          <button
-                            type="button"
-                            onClick={() => setSort("branch")}
-                            className="inline-flex cursor-pointer items-center gap-1 hover:sg-text-strong"
-                          >
-                            Branch
-                            {sortField === "branch" &&
-                              (sortAsc ? (
-                                <ArrowUp className="h-3 w-3" />
-                              ) : (
-                                <ArrowDown className="h-3 w-3" />
-                              ))}
-                          </button>
-                        </th>
-                        <th className="px-3 py-2.5">Last commit</th>
-                        <th className="px-3 py-2.5">Local changes</th>
-                        <th className="px-3 py-2.5">To push</th>
-                        <th className="px-3 py-2.5">To pull</th>
-                        <th className="px-3 py-2.5">Last scan</th>
-                        <th className="px-4 py-2.5 text-right" />
-                      </tr>
-                    </thead>
-
-                    <tbody
-                      onKeyDown={handleTableKeyDown}
-                      className="divide-y divide-[var(--sg-border)] text-xs"
-                    >
-                      {groupedRows.map(([group, rows]) => {
-                        const isCollapsed = collapsedGroups.includes(group);
-                        const groupAttention = rows.filter((r) => r.needsAttention).length;
-                        return (
-                          <Fragment key={group}>
-                            <tr
-                              onClick={() => toggleGroup(group)}
-                              className="cursor-pointer sg-group sg-row"
-                            >
-                              <td colSpan={selectMode ? 9 : 8} className="px-3 py-2">
-                                <div className="flex items-center gap-2 text-xs">
-                                  {isCollapsed ? (
-                                    <ChevronRight className="h-3.5 w-3.5 sg-text-muted" />
-                                  ) : (
-                                    <ChevronDown className="h-3.5 w-3.5 sg-text-muted" />
-                                  )}
-                                  <Folder className="h-3.5 w-3.5 text-[var(--sg-accent)]" />
-                                  <span className="font-semibold sg-text-strong">{group}</span>
-                                  <span className="sg-text-muted">
-                                    {rows.length}{" "}
-                                    {rows.length === 1 ? "repository" : "repositories"}
-                                  </span>
-                                  {groupAttention > 0 && (
-                                    <span className="font-medium text-[var(--sg-danger)]">
-                                      {groupAttention} need attention
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-
-                            {!isCollapsed &&
-                              rows.map((row) => {
-                                const isSelected = row.id === selectedItemId;
-                                const s = row.status;
-                                const isClean =
-                                  s &&
-                                  s.staged === 0 &&
-                                  s.unstaged === 0 &&
-                                  s.untrackedEntries === 0 &&
-                                  s.conflicts === 0 &&
-                                  s.stashCount === 0;
-                                return (
-                                  <tr
-                                    key={row.id}
-                                    tabIndex={0}
-                                    aria-selected={isSelected}
-                                    onClick={() => handleSelectRow(row)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === "Enter") handleSelectRow(row);
-                                    }}
-                                    className={`group cursor-pointer transition ${
-                                      isSelected ? "sg-row-selected" : "sg-row  focus:outline-none"
-                                    }`}
-                                  >
-                                    {selectMode && (
-                                      <td
-                                        className="px-2 py-2.5"
-                                        onClick={(e) => e.stopPropagation()}
-                                      >
-                                        <input
-                                          type="checkbox"
-                                          aria-label={`Select ${row.name}`}
-                                          checked={selectedBatchIds.includes(row.id)}
-                                          onChange={() => toggleBatchSelection(row.id)}
-                                          className="accent-[var(--sg-accent)]"
-                                        />
-                                      </td>
+                        {groupedRows.map(([group, rows]) => {
+                          const isCollapsed = collapsedGroups.includes(group);
+                          const groupAttention = rows.filter((r) => r.needsAttention).length;
+                          return (
+                            <Fragment key={group}>
+                              <tr
+                                onClick={() => toggleGroup(group)}
+                                className="cursor-pointer sg-group sg-row"
+                              >
+                                <td colSpan={selectMode ? 9 : 8} className="px-3 py-2">
+                                  <div className="flex items-center gap-2 text-xs">
+                                    {isCollapsed ? (
+                                      <ChevronRight className="h-3.5 w-3.5 sg-text-muted" />
+                                    ) : (
+                                      <ChevronDown className="h-3.5 w-3.5 sg-text-muted" />
                                     )}
-                                    {/* Repository + SQLite-backed Star + Compact Path */}
-                                    <td className="px-4 py-2.5">
-                                      <div className="flex items-start gap-2">
-                                        <button
-                                          type="button"
-                                          title={
-                                            row.pinned ? `Unstar ${row.name}` : `Star ${row.name}`
-                                          }
-                                          aria-label={
-                                            row.pinned ? `Unstar ${row.name}` : `Star ${row.name}`
-                                          }
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            void runMutation("Saving star…", () =>
-                                              saveItemAnnotation(
-                                                row.id,
-                                                row.note ?? "",
-                                                !row.pinned,
-                                              ),
-                                            );
-                                          }}
-                                          className={`mt-0.5 cursor-pointer transition ${
-                                            row.pinned
-                                              ? "text-amber-400"
-                                              : "sg-text-faint opacity-60 hover:text-amber-600 hover:opacity-100 dark:hover:text-amber-300"
-                                          }`}
+                                    <Folder className="h-3.5 w-3.5 text-[var(--sg-accent)]" />
+                                    <span className="font-semibold sg-text-strong">{group}</span>
+                                    <span className="sg-text-muted">
+                                      {rows.length}{" "}
+                                      {rows.length === 1 ? "repository" : "repositories"}
+                                    </span>
+                                    {groupAttention > 0 && (
+                                      <span className="font-medium text-[var(--sg-danger)]">
+                                        {groupAttention} need attention
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+
+                              {!isCollapsed &&
+                                rows.map((row) => {
+                                  const isSelected = row.id === selectedItemId;
+                                  const s = row.status;
+                                  const isClean =
+                                    s &&
+                                    s.staged === 0 &&
+                                    s.unstaged === 0 &&
+                                    s.untrackedEntries === 0 &&
+                                    s.conflicts === 0 &&
+                                    s.stashCount === 0;
+                                  return (
+                                    <tr
+                                      key={row.id}
+                                      tabIndex={0}
+                                      aria-selected={isSelected}
+                                      onClick={() => handleSelectRow(row)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") handleSelectRow(row);
+                                      }}
+                                      className={`group cursor-pointer transition ${
+                                        isSelected
+                                          ? "sg-row-selected"
+                                          : "sg-row  focus:outline-none"
+                                      }`}
+                                    >
+                                      {selectMode && (
+                                        <td
+                                          className="px-2 py-2.5"
+                                          onClick={(e) => e.stopPropagation()}
                                         >
-                                          <Star
-                                            className={`h-3.5 w-3.5 ${row.pinned ? "fill-amber-400" : ""}`}
+                                          <input
+                                            type="checkbox"
+                                            aria-label={`Select ${row.name}`}
+                                            checked={selectedBatchIds.includes(row.id)}
+                                            onChange={() => toggleBatchSelection(row.id)}
+                                            className="accent-[var(--sg-accent)]"
                                           />
-                                        </button>
-                                        <div className="min-w-0">
-                                          <div className="font-semibold sg-text-strong">
-                                            <bdi>{row.name}</bdi>
-                                          </div>
-                                          <div
-                                            title={row.displayPath}
-                                            className="font-mono-tabular truncate text-[11px] sg-text-faint"
-                                          >
-                                            <bdi>{compactPath(row.displayPath)}</bdi>
-                                          </div>
-                                        </div>
-                                      </div>
-                                    </td>
-
-                                    {/* Branch + Upstream */}
-                                    <td className="px-3 py-2.5">
-                                      {s ? (
-                                        <div className="font-mono-tabular">
-                                          <div className="flex items-center gap-1 sg-text">
-                                            <GitBranch className="h-3 w-3 sg-text-muted" />
-                                            <bdi>{s.branchHead ?? "(detached)"}</bdi>
-                                          </div>
-                                          <div className="text-[11px] sg-text-faint">
-                                            → <bdi>{s.upstream ?? "no upstream"}</bdi>
-                                          </div>
-                                        </div>
-                                      ) : (
-                                        <span className="sg-text-faint">—</span>
+                                        </td>
                                       )}
-                                    </td>
-
-                                    {/* Last Commit (Author + DD/MM/YYYY HH:MM) */}
-                                    <td className="px-3 py-2.5">
-                                      {row.lastCommitAuthor ? (
-                                        <div>
-                                          <div className="font-medium sg-text">
-                                            {row.lastCommitAuthor}
-                                          </div>
-                                          <div className="font-mono-tabular text-[11px] sg-text-faint">
-                                            {formatCommitDate(row.lastCommitEpoch)}
-                                          </div>
-                                        </div>
-                                      ) : (
-                                        <span className="sg-text-faint">—</span>
-                                      )}
-                                    </td>
-
-                                    {/* Local changes pills */}
-                                    <td className="px-3 py-2.5">
-                                      {row.kind === "plain_folder" ? (
-                                        <span className="rounded sg-badge px-2 py-0.5 text-[11px] sg-text-muted">
-                                          Folder
-                                        </span>
-                                      ) : row.trust === "untrusted" ? (
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            void runMutation("Trusting…", () =>
-                                              trustItemAndScan(row.id),
-                                            );
-                                          }}
-                                          className="inline-flex cursor-pointer items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300 ring-1 ring-amber-500/30 hover:bg-amber-500/25"
-                                        >
-                                          <ShieldCheck className="h-3 w-3" />
-                                          Trust &amp; scan
-                                        </button>
-                                      ) : isClean ? (
-                                        <span className="inline-flex items-center gap-1 sg-text-muted">
-                                          <Check className="h-3.5 w-3.5 sg-text-faint" />
-                                          clean
-                                        </span>
-                                      ) : s ? (
-                                        <div className="font-mono-tabular flex flex-wrap items-center gap-1 text-[11px] font-medium">
-                                          {s.staged > 0 && (
-                                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-emerald-600 dark:text-emerald-300">
-                                              +{s.staged}
-                                            </span>
-                                          )}
-                                          {s.unstaged > 0 && (
-                                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-600 dark:text-amber-300">
-                                              ~{s.unstaged}
-                                            </span>
-                                          )}
-                                          {s.untrackedEntries > 0 && (
-                                            <span className="rounded sg-badge px-1.5 py-0.5 sg-text">
-                                              ?{s.untrackedEntries}
-                                            </span>
-                                          )}
-                                          {s.conflicts > 0 && (
-                                            <span className="rounded bg-red-500/25 px-1.5 py-0.5 text-red-600 dark:text-red-300">
-                                              !{s.conflicts}
-                                            </span>
-                                          )}
-                                          {s.stashCount > 0 && (
-                                            <span className="rounded sg-badge px-1.5 py-0.5 sg-text">
-                                              stash {s.stashCount}
-                                            </span>
-                                          )}
-                                        </div>
-                                      ) : (
-                                        <span className="sg-text-faint">—</span>
-                                      )}
-                                    </td>
-
-                                    {/* To push */}
-                                    <td className="font-mono-tabular px-3 py-2.5">
-                                      {s && (s.ahead ?? 0) > 0 ? (
-                                        <span className="font-medium text-[var(--sg-accent)]">
-                                          ↑ {s.ahead}
-                                        </span>
-                                      ) : (
-                                        <span className="sg-text-faint">0</span>
-                                      )}
-                                    </td>
-
-                                    {/* To pull */}
-                                    <td className="font-mono-tabular px-3 py-2.5">
-                                      {s && (s.behind ?? 0) > 0 ? (
-                                        <span className="font-medium text-[var(--sg-tag-1)]">
-                                          ↓ {s.behind}
-                                        </span>
-                                      ) : (
-                                        <span className="sg-text-faint">0</span>
-                                      )}
-                                    </td>
-
-                                    {/* Last scan */}
-                                    <td className="px-3 py-2.5 sg-text-muted">
-                                      {formatRelativeScan(row.scannedAt)}
-                                    </td>
-
-                                    {/* Per-row Fetch + Launchers + Inspector chevron */}
-                                    <td className="px-4 py-2.5 text-right">
-                                      <div className="inline-flex items-center gap-1">
-                                        {row.kind === "checkout" && row.trust === "trusted" && (
+                                      {/* Repository + SQLite-backed Star + Compact Path */}
+                                      <td className="px-4 py-2.5">
+                                        <div className="flex items-start gap-2">
                                           <button
                                             type="button"
-                                            title="Fetch origin"
-                                            aria-label={`Fetch ${row.name}`}
+                                            title={
+                                              row.pinned ? `Unstar ${row.name}` : `Star ${row.name}`
+                                            }
+                                            aria-label={
+                                              row.pinned ? `Unstar ${row.name}` : `Star ${row.name}`
+                                            }
                                             onClick={(e) => {
                                               e.stopPropagation();
-                                              void runMutation(
-                                                "Fetching…",
-                                                () => fetchItem(row.id),
-                                                `Fetched ${row.name}.`,
+                                              void runMutation("Saving star…", () =>
+                                                saveItemAnnotation(
+                                                  row.id,
+                                                  row.note ?? "",
+                                                  !row.pinned,
+                                                ),
                                               );
                                             }}
-                                            className="cursor-pointer rounded p-1 sg-text-muted transition sg-row hover:text-[var(--sg-accent)]"
+                                            className={`mt-0.5 cursor-pointer transition ${
+                                              row.pinned
+                                                ? "text-amber-400"
+                                                : "sg-text-faint opacity-60 hover:text-amber-600 hover:opacity-100 dark:hover:text-amber-300"
+                                            }`}
                                           >
-                                            <Download className="h-3.5 w-3.5" />
+                                            <Star
+                                              className={`h-3.5 w-3.5 ${row.pinned ? "fill-amber-400" : ""}`}
+                                            />
                                           </button>
+                                          <div className="min-w-0">
+                                            <div className="font-semibold sg-text-strong">
+                                              <bdi>{row.name}</bdi>
+                                            </div>
+                                            <div
+                                              title={row.displayPath}
+                                              className="font-mono-tabular truncate text-[11px] sg-text-faint"
+                                            >
+                                              <bdi>{compactPath(row.displayPath)}</bdi>
+                                            </div>
+                                          </div>
+                                        </div>
+                                      </td>
+
+                                      {/* Branch + Upstream */}
+                                      <td className="px-3 py-2.5">
+                                        {s ? (
+                                          <div className="font-mono-tabular">
+                                            <div className="flex items-center gap-1 sg-text">
+                                              <GitBranch className="h-3 w-3 sg-text-muted" />
+                                              <bdi>{s.branchHead ?? "(detached)"}</bdi>
+                                            </div>
+                                            <div className="text-[11px] sg-text-faint">
+                                              → <bdi>{s.upstream ?? "no upstream"}</bdi>
+                                            </div>
+                                          </div>
+                                        ) : (
+                                          <span className="sg-text-faint">—</span>
                                         )}
-                                        <button
-                                          type="button"
-                                          title="Open in VS Code"
-                                          aria-label={`Open ${row.name} in VS Code`}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            void handleLaunch(row.id, "vscode");
-                                          }}
-                                          className="cursor-pointer rounded p-1 sg-text-faint opacity-0 transition group-hover:opacity-100 sg-row hover:text-sky-300"
-                                        >
-                                          <Code2 className="h-3.5 w-3.5" />
-                                        </button>
-                                        <ChevronRight className="h-4 w-4 sg-text-faint group-hover:sg-text" />
-                                      </div>
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                          </Fragment>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
-        </main>
+                                      </td>
 
-        {/* Right Slide-Over Inspector with Git Actions & Notes */}
-        {selectedRow && (
-          <aside
-            aria-label="Checkout inspector"
-            className="sg-chrome sg-border flex w-[410px] shrink-0 flex-col border-l"
-          >
-            <div className="flex items-start justify-between gap-2 border-b sg-border p-4">
-              <div className="min-w-0">
-                <h2 className="truncate text-sm font-semibold sg-text-strong">
-                  <bdi>{selectedRow.name}</bdi>
-                </h2>
-                <p className="font-mono-tabular mt-0.5 truncate text-[11px] sg-text-muted">
-                  <bdi>{selectedRow.displayPath}</bdi>
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close inspector"
-                onClick={() => selectItem(null)}
-                className="cursor-pointer rounded p-1 sg-text-muted hover:sg-badge hover:sg-text-strong"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+                                      {/* Last Commit (Author + DD/MM/YYYY HH:MM) */}
+                                      <td className="px-3 py-2.5">
+                                        {row.lastCommitAuthor ? (
+                                          <div>
+                                            <div className="font-medium sg-text">
+                                              {row.lastCommitAuthor}
+                                            </div>
+                                            <div className="font-mono-tabular text-[11px] sg-text-faint">
+                                              {formatCommitDate(row.lastCommitEpoch)}
+                                            </div>
+                                          </div>
+                                        ) : (
+                                          <span className="sg-text-faint">—</span>
+                                        )}
+                                      </td>
 
-            {/* Action Bar */}
-            <div className="flex flex-wrap items-center gap-1.5 border-b sg-border px-4 py-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(selectedRow.displayPath);
-                  setCopiedId(selectedRow.id);
-                  setTimeout(() => setCopiedId(null), 1500);
-                }}
-                className="inline-flex cursor-pointer items-center gap-1 rounded border sg-border-strong sg-badge px-2 py-1 text-xs sg-text sg-row"
-              >
-                {copiedId === selectedRow.id ? (
-                  <Check className="h-3.5 w-3.5 text-[var(--sg-accent)]" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                {copiedId === selectedRow.id ? "Copied" : "Copy"}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void handleLaunch(selectedRow.id, "vscode");
-                }}
-                className="inline-flex cursor-pointer items-center gap-1 rounded border sg-border-strong sg-badge px-2 py-1 text-xs sg-text sg-row"
-              >
-                <Code2 className="h-3.5 w-3.5 text-sky-400" />
-                Code
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void handleLaunch(selectedRow.id, "terminal");
-                }}
-                className="inline-flex cursor-pointer items-center gap-1 rounded border sg-border-strong sg-badge px-2 py-1 text-xs sg-text sg-row"
-              >
-                <Terminal className="h-3.5 w-3.5 text-[var(--sg-accent)]" />
-                Term
-              </button>
-              <button
-                type="button"
-                title="Reveal this folder in File Explorer"
-                onClick={() => {
-                  void handleLaunch(selectedRow.id, "explorer");
-                }}
-                className="inline-flex cursor-pointer items-center gap-1 rounded border sg-border-strong sg-badge px-2 py-1 text-xs sg-text sg-row"
-              >
-                <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-                Reveal folder
-              </button>
-              {selectedRow.kind === "checkout" && selectedRow.trust === "trusted" && (
-                <>
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => {
-                      void runMutation(
-                        "Pulling…",
-                        () => pullFastForward(selectedRow.id),
-                        "Fast-forward pull completed.",
-                      );
-                    }}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded border sg-border-strong sg-badge px-2 py-1 text-xs text-purple-600 dark:text-purple-300 sg-row"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Pull FF
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => {
-                      void runMutation(
-                        "Preparing review…",
-                        () => startPushPreview(selectedRow.id),
-                        "Branch pushed.",
-                      );
-                    }}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded bg-[var(--sg-accent)]/20 px-2 py-1 text-xs font-medium text-[var(--sg-accent)] ring-1 ring-[var(--sg-accent)]/40 hover:bg-[var(--sg-accent)]/30"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    Push
-                  </button>
-                </>
-              )}
-              {(selectedRow.kind === "plain_folder" ||
-                (selectedRow.kind === "checkout" && !selectedRow.remoteWebUrl)) && (
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => setPublishModalOpen(true)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded bg-[var(--sg-accent)]/20 px-2 py-1 text-xs font-medium text-[var(--sg-accent)] ring-1 ring-[var(--sg-accent)]/40 hover:bg-[var(--sg-accent)]/30"
-                >
-                  <Cloud className="h-3.5 w-3.5" />
-                  Publish…
-                </button>
-              )}
-            </div>
+                                      {/* Local changes pills */}
+                                      <td className="px-3 py-2.5">
+                                        {row.kind === "plain_folder" ? (
+                                          <span className="rounded sg-badge px-2 py-0.5 text-[11px] sg-text-muted">
+                                            Folder
+                                          </span>
+                                        ) : row.trust === "untrusted" ? (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              void runMutation("Trusting…", () =>
+                                                trustItemAndScan(row.id),
+                                              );
+                                            }}
+                                            className="inline-flex cursor-pointer items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300 ring-1 ring-amber-500/30 hover:bg-amber-500/25"
+                                          >
+                                            <ShieldCheck className="h-3 w-3" />
+                                            Trust &amp; scan
+                                          </button>
+                                        ) : isClean ? (
+                                          <span className="inline-flex items-center gap-1 sg-text-muted">
+                                            <Check className="h-3.5 w-3.5 sg-text-faint" />
+                                            clean
+                                          </span>
+                                        ) : s ? (
+                                          <div className="font-mono-tabular flex flex-wrap items-center gap-1 text-[11px] font-medium">
+                                            {s.staged > 0 && (
+                                              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-emerald-600 dark:text-emerald-300">
+                                                +{s.staged}
+                                              </span>
+                                            )}
+                                            {s.unstaged > 0 && (
+                                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-600 dark:text-amber-300">
+                                                ~{s.unstaged}
+                                              </span>
+                                            )}
+                                            {s.untrackedEntries > 0 && (
+                                              <span className="rounded sg-badge px-1.5 py-0.5 sg-text">
+                                                ?{s.untrackedEntries}
+                                              </span>
+                                            )}
+                                            {s.conflicts > 0 && (
+                                              <span className="rounded bg-red-500/25 px-1.5 py-0.5 text-red-600 dark:text-red-300">
+                                                !{s.conflicts}
+                                              </span>
+                                            )}
+                                            {s.stashCount > 0 && (
+                                              <span className="rounded sg-badge px-1.5 py-0.5 sg-text">
+                                                stash {s.stashCount}
+                                              </span>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          <span className="sg-text-faint">—</span>
+                                        )}
+                                      </td>
 
-            <div role="tablist" className="flex gap-1 border-b sg-border px-4 py-2">
-              {(["overview", "changes", "history", "remotes", "notes"] as const).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  role="tab"
-                  aria-selected={inspectorTab === tab}
-                  onClick={() => setInspectorTab(tab)}
-                  className={`cursor-pointer rounded px-2.5 py-1 text-xs font-medium capitalize transition ${
-                    inspectorTab === tab
-                      ? "sg-badge sg-text-strong"
-                      : "sg-text-muted hover:sg-group hover:sg-text"
-                  }`}
-                >
-                  {tab}
-                </button>
-              ))}
-            </div>
+                                      {/* To push */}
+                                      <td className="font-mono-tabular px-3 py-2.5">
+                                        {s && (s.ahead ?? 0) > 0 ? (
+                                          <span className="font-medium text-[var(--sg-accent)]">
+                                            ↑ {s.ahead}
+                                          </span>
+                                        ) : (
+                                          <span className="sg-text-faint">0</span>
+                                        )}
+                                      </td>
 
-            <div className="flex-1 overflow-y-auto p-4">
-              {inspectorTab === "overview" && (
-                <dl className="grid grid-cols-[95px_1fr] gap-y-3 text-xs">
-                  <dt className="sg-text-muted">Kind</dt>
-                  <dd className="font-medium sg-text">{selectedRow.kind}</dd>
-                  <dt className="sg-text-muted">Trust</dt>
-                  <dd className="font-medium sg-text">{selectedRow.trust}</dd>
-                  <dt className="sg-text-muted">Branch</dt>
-                  <dd className="font-mono-tabular sg-text">
-                    <bdi>{selectedRow.status?.branchHead ?? "—"}</bdi>
-                  </dd>
-                  <dt className="sg-text-muted">Upstream</dt>
-                  <dd className="font-mono-tabular sg-text">
-                    <bdi>{selectedRow.status?.upstream ?? "None"}</bdi>
-                  </dd>
-                  <dt className="sg-text-muted">Last commit</dt>
-                  <dd className="sg-text">
-                    {selectedRow.lastCommitAuthor
-                      ? `${selectedRow.lastCommitAuthor} · ${formatCommitDate(selectedRow.lastCommitEpoch)}`
-                      : "—"}
-                  </dd>
-                  <dt className="sg-text-muted">Stashes</dt>
-                  <dd className="font-mono-tabular sg-text">
-                    {selectedRow.status?.stashCount ?? 0}
-                  </dd>
-                </dl>
-              )}
+                                      {/* To pull */}
+                                      <td className="font-mono-tabular px-3 py-2.5">
+                                        {s && (s.behind ?? 0) > 0 ? (
+                                          <span className="font-medium text-[var(--sg-tag-1)]">
+                                            ↓ {s.behind}
+                                          </span>
+                                        ) : (
+                                          <span className="sg-text-faint">0</span>
+                                        )}
+                                      </td>
 
-              {inspectorTab === "changes" && (
-                <div className="space-y-4">
-                  {detailLoading ? (
-                    <p className="text-xs sg-text-muted">Loading changed files…</p>
-                  ) : detail && detail.changedFiles.length > 0 ? (
-                    <>
-                      <ul className="font-mono-tabular space-y-1.5 text-xs">
-                        {detail.changedFiles.map((f, idx) => {
-                          const checked = selectedPaths.includes(f.path);
-                          return (
-                            <li key={`${f.path}-${idx}`}>
-                              <label className="flex cursor-pointer items-start gap-2 rounded sg-canvas px-2.5 py-1.5 hover:bg-black/5 dark:hover:bg-white/5">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={(e) => {
-                                    if (e.currentTarget.checked) {
-                                      setSelectedPaths((prev) => [...prev, f.path]);
-                                    } else {
-                                      setSelectedPaths((prev) => prev.filter((p) => p !== f.path));
-                                    }
-                                  }}
-                                  className="mt-0.5 accent-[var(--sg-accent)]"
-                                />
-                                <span
-                                  className={`shrink-0 rounded px-1 font-semibold ${
-                                    f.conflict
-                                      ? "bg-red-500/20 text-red-600 dark:text-red-300"
-                                      : f.untracked
-                                        ? "sg-badge sg-text"
-                                        : "bg-amber-500/20 text-amber-600 dark:text-amber-300"
-                                  }`}
-                                >
-                                  {f.conflict
-                                    ? "!"
-                                    : f.untracked
-                                      ? "?"
-                                      : `${f.staged ?? "."}${f.unstaged ?? "."}`}
-                                </span>
-                                <bdi className="break-all sg-text">{f.path}</bdi>
-                              </label>
-                            </li>
+                                      {/* Last scan */}
+                                      <td className="px-3 py-2.5 sg-text-muted">
+                                        {formatRelativeScan(row.scannedAt)}
+                                      </td>
+
+                                      {/* Per-row Fetch + Launchers + Inspector chevron */}
+                                      <td className="px-4 py-2.5 text-right">
+                                        <div className="inline-flex items-center gap-1">
+                                          {row.kind === "checkout" && row.trust === "trusted" && (
+                                            <button
+                                              type="button"
+                                              title="Fetch origin"
+                                              aria-label={`Fetch ${row.name}`}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                void runMutation(
+                                                  "Fetching…",
+                                                  () => fetchItem(row.id),
+                                                  `Fetched ${row.name}.`,
+                                                );
+                                              }}
+                                              className="cursor-pointer rounded p-1 sg-text-muted transition sg-row hover:text-[var(--sg-accent)]"
+                                            >
+                                              <Download className="h-3.5 w-3.5" />
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            title="Open in VS Code"
+                                            aria-label={`Open ${row.name} in VS Code`}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              void handleLaunch(row.id, "vscode");
+                                            }}
+                                            className="cursor-pointer rounded p-1 sg-text-faint opacity-0 transition group-hover:opacity-100 sg-row hover:text-sky-300"
+                                          >
+                                            <Code2 className="h-3.5 w-3.5" />
+                                          </button>
+                                          <ChevronRight className="h-4 w-4 sg-text-faint group-hover:sg-text" />
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                            </Fragment>
                           );
                         })}
-                      </ul>
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </main>
 
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          if (!commitMsg.trim()) return;
-                          const msg = commitMsg.trim();
-                          const paths = [...selectedPaths];
-                          setBusyAction("Preparing review…");
-                          setActionError(null);
-                          setCommitError(null);
-                          previewCommit(selectedRow.id, paths, msg)
-                            .then((preview) =>
-                              setCommitReview({
-                                reviewId: preview.reviewId,
-                                paths,
-                                msg,
-                                diff: preview.diff,
-                                truncated: preview.diffTruncated,
-                              }),
-                            )
-                            .catch((err: unknown) => setCommitError(commitErrorMessage(err)))
-                            .finally(() => setBusyAction(null));
-                        }}
-                        className="space-y-2 border-t sg-border pt-3"
-                      >
-                        <textarea
-                          rows={2}
-                          value={commitMsg}
-                          onChange={(e) => setCommitMsg(e.currentTarget.value)}
-                          placeholder="Commit message (selected files are secret-scanned before commit)"
-                          className="w-full rounded-md border sg-border-strong sg-canvas p-2 text-xs sg-text-strong placeholder-zinc-500 focus:border-[var(--sg-accent)] focus:outline-none"
-                        />
-                        {currentCommitReview !== null && (
-                          <CommitReviewPanel
-                            paths={currentCommitReview.paths}
-                            diff={currentCommitReview.diff}
-                            truncated={currentCommitReview.truncated}
-                            busy={busyAction !== null}
-                            onConfirm={() => {
-                              const review = currentCommitReview;
-                              void runMutation(
-                                "Committing…",
-                                () =>
-                                  confirmCommit(
-                                    selectedRow.id,
-                                    review.reviewId,
-                                    review.paths,
-                                    review.msg,
-                                  ),
-                                "Committed changes (secret review passed).",
-                                (err) => setCommitError(commitErrorMessage(err)),
-                              ).then((ok) => {
-                                if (!ok) return;
-                                setCommitMsg("");
-                                setSelectedPaths([]);
-                                setCommitReview(null);
-                                void loadSnapshot();
-                              });
-                            }}
-                          />
-                        )}
-                        <button
-                          type="submit"
-                          disabled={busyAction !== null || !commitMsg.trim()}
-                          className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border sg-border-strong px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
-                        >
-                          Review ({selectedPaths.length}) before commit
-                        </button>
-                        {commitError !== null && (
-                          <p
-                            role="alert"
-                            className="rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11px] leading-4 text-red-600 dark:text-red-200"
-                          >
-                            {commitError}
-                          </p>
-                        )}
-                      </form>
-                    </>
-                  ) : (
-                    <p className="text-xs sg-text-muted">
-                      Working tree clean or checkout not yet trusted.
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {inspectorTab === "history" && (
-                <div>
-                  {detailLoading ? (
-                    <p className="text-xs sg-text-muted">Loading recent commits…</p>
-                  ) : detail && detail.commits.length > 0 ? (
-                    <ul className="space-y-2.5">
-                      {detail.commits.map((c) => (
-                        <li
-                          key={c.oid}
-                          className="rounded-md border sg-border sg-canvas p-2.5 text-xs"
-                        >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-[var(--sg-accent)]">
-                              <GitCommitHorizontal className="h-3.5 w-3.5" />
-                              {c.shortOid}
-                            </span>
-                            <span className="font-mono-tabular text-[10px] sg-text-faint">
-                              {formatCommitDate(c.committerEpoch)}
-                            </span>
-                          </div>
-                          <p className="mt-1 font-medium sg-text-strong">{c.subject}</p>
-                          <p className="mt-0.5 text-[11px] sg-text-muted">{c.author}</p>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <div className="flex items-center gap-2 text-xs sg-text-muted">
-                      <History className="h-4 w-4 sg-text-faint" />
-                      No commits available.
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {inspectorTab === "remotes" && (
-                <div>
-                  {detail && detail.remotes.length > 0 ? (
-                    <ul className="font-mono-tabular space-y-2 text-xs">
-                      {detail.remotes.map((r, idx) => (
-                        <li
-                          key={`${r.name}-${r.direction}-${idx}`}
-                          className="rounded-md border sg-border sg-canvas p-2.5"
-                        >
-                          <div className="flex items-center justify-between">
-                            <strong className="sg-text-strong">{r.name}</strong>
-                            <span className="rounded sg-badge px-1.5 py-0.5 text-[10px] sg-text-muted uppercase">
-                              {r.direction}
-                            </span>
-                          </div>
-                          <p className="mt-1 break-all text-[11px] sg-text-muted">
-                            <bdi>{r.url}</bdi>
-                          </p>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-xs sg-text-muted">No remotes configured.</p>
-                  )}
-                </div>
-              )}
-
-              {inspectorTab === "notes" && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void runMutation(
-                      "Saving note…",
-                      () => saveItemAnnotation(selectedRow.id, noteDraft, selectedRow.pinned),
-                      "Private note saved.",
-                    );
-                  }}
-                  className="space-y-3"
-                >
-                  <p className="text-xs sg-text-muted">
-                    Private local notes stay in SQLite and are never exposed to Git or MCP.
+          {/* Right Slide-Over Inspector with Git Actions & Notes */}
+          {selectedRow && (
+            <aside
+              aria-label="Checkout inspector"
+              className="sg-chrome sg-border flex w-[410px] shrink-0 flex-col border-l"
+            >
+              <div className="flex items-start justify-between gap-2 border-b sg-border p-4">
+                <div className="min-w-0">
+                  <h2 className="truncate text-sm font-semibold sg-text-strong">
+                    <bdi>{selectedRow.name}</bdi>
+                  </h2>
+                  <p className="font-mono-tabular mt-0.5 truncate text-[11px] sg-text-muted">
+                    <bdi>{selectedRow.displayPath}</bdi>
                   </p>
-                  <textarea
-                    rows={6}
-                    value={noteDraft}
-                    onChange={(e) => setNoteDraft(e.currentTarget.value)}
-                    placeholder="Add private notes about this repository…"
-                    className="w-full rounded-md border sg-border-strong sg-canvas p-2.5 text-xs sg-text-strong placeholder-zinc-500 focus:border-[var(--sg-accent)] focus:outline-none"
-                  />
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close inspector"
+                  onClick={() => selectItem(null)}
+                  className="cursor-pointer rounded p-1 sg-text-muted hover:sg-badge hover:sg-text-strong"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Action Bar */}
+              <div className="flex flex-wrap items-center gap-1.5 border-b sg-border px-4 py-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(selectedRow.displayPath);
+                    setCopiedId(selectedRow.id);
+                    setTimeout(() => setCopiedId(null), 1500);
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded border sg-border-strong sg-badge px-2 py-1 text-xs sg-text sg-row"
+                >
+                  {copiedId === selectedRow.id ? (
+                    <Check className="h-3.5 w-3.5 text-[var(--sg-accent)]" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copiedId === selectedRow.id ? "Copied" : "Copy"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleLaunch(selectedRow.id, "vscode");
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded border sg-border-strong sg-badge px-2 py-1 text-xs sg-text sg-row"
+                >
+                  <Code2 className="h-3.5 w-3.5 text-sky-400" />
+                  Code
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleLaunch(selectedRow.id, "terminal");
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded border sg-border-strong sg-badge px-2 py-1 text-xs sg-text sg-row"
+                >
+                  <Terminal className="h-3.5 w-3.5 text-[var(--sg-accent)]" />
+                  Term
+                </button>
+                <button
+                  type="button"
+                  title="Reveal this folder in File Explorer"
+                  onClick={() => {
+                    void handleLaunch(selectedRow.id, "explorer");
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded border sg-border-strong sg-badge px-2 py-1 text-xs sg-text sg-row"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
+                  Reveal folder
+                </button>
+                {selectedRow.kind === "checkout" && selectedRow.trust === "trusted" && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        void runMutation(
+                          "Pulling…",
+                          () => pullFastForward(selectedRow.id),
+                          "Fast-forward pull completed.",
+                        );
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded border sg-border-strong sg-badge px-2 py-1 text-xs text-purple-600 dark:text-purple-300 sg-row"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Pull FF
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        void runMutation(
+                          "Preparing review…",
+                          () => startPushPreview(selectedRow.id),
+                          "Branch pushed.",
+                        );
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded bg-[var(--sg-accent)]/20 px-2 py-1 text-xs font-medium text-[var(--sg-accent)] ring-1 ring-[var(--sg-accent)]/40 hover:bg-[var(--sg-accent)]/30"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      Push
+                    </button>
+                  </>
+                )}
+                {(selectedRow.kind === "plain_folder" ||
+                  (selectedRow.kind === "checkout" && !selectedRow.remoteWebUrl)) && (
                   <button
-                    type="submit"
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md sg-btn-primary px-3 py-1.5 text-xs font-semibold"
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => setPublishModalOpen(true)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded bg-[var(--sg-accent)]/20 px-2 py-1 text-xs font-medium text-[var(--sg-accent)] ring-1 ring-[var(--sg-accent)]/40 hover:bg-[var(--sg-accent)]/30"
                   >
-                    <Save className="h-3.5 w-3.5" />
-                    Save note
+                    <Cloud className="h-3.5 w-3.5" />
+                    Publish…
                   </button>
-                </form>
-              )}
-            </div>
-          </aside>
-        )}
-      </div>
+                )}
+              </div>
 
-      {/* Quick Project Switcher Modal (Ctrl+K / Ctrl+P) */}
-      <QuickSwitcher
-        key={switcherSession}
-        open={switcherOpen}
-        rows={snapshot.rows}
-        onClose={() => setSwitcherOpen(false)}
-        onSelect={(row) => {
-          setActiveNav("all");
-          handleSelectRow(row);
-        }}
-        onLaunch={(id, launcher) => {
-          void handleLaunch(id, launcher);
-        }}
-        onFetch={(id) => {
-          void runMutation("Fetching…", () => fetchItem(id));
-        }}
-      />
+              <div role="tablist" className="flex gap-1 border-b sg-border px-4 py-2">
+                {(["overview", "changes", "history", "remotes", "notes"] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    role="tab"
+                    aria-selected={inspectorTab === tab}
+                    onClick={() => setInspectorTab(tab)}
+                    className={`cursor-pointer rounded px-2.5 py-1 text-xs font-medium capitalize transition ${
+                      inspectorTab === tab
+                        ? "sg-badge sg-text-strong"
+                        : "sg-text-muted hover:sg-group hover:sg-text"
+                    }`}
+                  >
+                    {tab}
+                  </button>
+                ))}
+              </div>
 
-      {cloneModalOpen && (
-        <ClonePickerModal
-          roots={snapshot.roots}
-          busy={cloneBusy}
-          onClone={handleClone}
-          onClose={() => setCloneModalOpen(false)}
-        />
-      )}
+              <div className="flex-1 overflow-y-auto p-4">
+                {inspectorTab === "overview" && (
+                  <dl className="grid grid-cols-[95px_1fr] gap-y-3 text-xs">
+                    <dt className="sg-text-muted">Kind</dt>
+                    <dd className="font-medium sg-text">{selectedRow.kind}</dd>
+                    <dt className="sg-text-muted">Trust</dt>
+                    <dd className="font-medium sg-text">{selectedRow.trust}</dd>
+                    <dt className="sg-text-muted">Branch</dt>
+                    <dd className="font-mono-tabular sg-text">
+                      <bdi>{selectedRow.status?.branchHead ?? "—"}</bdi>
+                    </dd>
+                    <dt className="sg-text-muted">Upstream</dt>
+                    <dd className="font-mono-tabular sg-text">
+                      <bdi>{selectedRow.status?.upstream ?? "None"}</bdi>
+                    </dd>
+                    <dt className="sg-text-muted">Last commit</dt>
+                    <dd className="sg-text">
+                      {selectedRow.lastCommitAuthor
+                        ? `${selectedRow.lastCommitAuthor} · ${formatCommitDate(selectedRow.lastCommitEpoch)}`
+                        : "—"}
+                    </dd>
+                    <dt className="sg-text-muted">Stashes</dt>
+                    <dd className="font-mono-tabular sg-text">
+                      {selectedRow.status?.stashCount ?? 0}
+                    </dd>
+                  </dl>
+                )}
 
-      {publishModalOpen && selectedRow && (
-        <PublishFormModal
-          row={selectedRow}
-          providerAccounts={snapshot.accounts}
-          busy={publishBusy}
-          onPublish={handlePublish}
-          onClose={() => setPublishModalOpen(false)}
-          onGoToProviders={() => setActiveNav("providers")}
-        />
-      )}
+                {inspectorTab === "changes" && (
+                  <div className="space-y-4">
+                    {detailLoading ? (
+                      <p className="text-xs sg-text-muted">Loading changed files…</p>
+                    ) : detail && detail.changedFiles.length > 0 ? (
+                      <>
+                        <ul className="font-mono-tabular space-y-1.5 text-xs">
+                          {detail.changedFiles.map((f, idx) => {
+                            const checked = selectedPaths.includes(f.path);
+                            return (
+                              <li key={`${f.path}-${idx}`}>
+                                <label className="flex cursor-pointer items-start gap-2 rounded sg-canvas px-2.5 py-1.5 hover:bg-black/5 dark:hover:bg-white/5">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      if (e.currentTarget.checked) {
+                                        setSelectedPaths((prev) => [...prev, f.path]);
+                                      } else {
+                                        setSelectedPaths((prev) =>
+                                          prev.filter((p) => p !== f.path),
+                                        );
+                                      }
+                                    }}
+                                    className="mt-0.5 accent-[var(--sg-accent)]"
+                                  />
+                                  <span
+                                    className={`shrink-0 rounded px-1 font-semibold ${
+                                      f.conflict
+                                        ? "bg-red-500/20 text-red-600 dark:text-red-300"
+                                        : f.untracked
+                                          ? "sg-badge sg-text"
+                                          : "bg-amber-500/20 text-amber-600 dark:text-amber-300"
+                                    }`}
+                                  >
+                                    {f.conflict
+                                      ? "!"
+                                      : f.untracked
+                                        ? "?"
+                                        : `${f.staged ?? "."}${f.unstaged ?? "."}`}
+                                  </span>
+                                  <bdi className="break-all sg-text">{f.path}</bdi>
+                                </label>
+                              </li>
+                            );
+                          })}
+                        </ul>
 
-      {pushReview !== null && (
-        <PushReviewPanel
-          remote={pushReview.remote}
-          remoteBranch={pushReview.remoteBranch}
-          localBranch={pushReview.localBranch}
-          sourceOid={pushReview.sourceOid}
-          commits={pushReview.commits}
-          truncated={pushReview.commitsTruncated}
-          setsUpstream={pushReview.setsUpstream}
-          busy={busyAction !== null}
-          onConfirm={() => {
-            const review = pushReview;
-            void runMutation(
-              "Pushing\u2026",
-              () => pushCurrentBranch(review.itemId, review.reviewId),
-              "Branch pushed.",
-            ).then(() => {
-              setPushReview(null);
-              void loadSnapshot();
-            });
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (!commitMsg.trim()) return;
+                            const msg = commitMsg.trim();
+                            const paths = [...selectedPaths];
+                            setBusyAction("Preparing review…");
+                            setActionError(null);
+                            setCommitError(null);
+                            previewCommit(selectedRow.id, paths, msg)
+                              .then((preview) =>
+                                setCommitReview({
+                                  reviewId: preview.reviewId,
+                                  paths,
+                                  msg,
+                                  diff: preview.diff,
+                                  truncated: preview.diffTruncated,
+                                }),
+                              )
+                              .catch((err: unknown) => setCommitError(commitErrorMessage(err)))
+                              .finally(() => setBusyAction(null));
+                          }}
+                          className="space-y-2 border-t sg-border pt-3"
+                        >
+                          <textarea
+                            rows={2}
+                            value={commitMsg}
+                            onChange={(e) => setCommitMsg(e.currentTarget.value)}
+                            placeholder="Commit message (selected files are secret-scanned before commit)"
+                            className="w-full rounded-md border sg-border-strong sg-canvas p-2 text-xs sg-text-strong placeholder-zinc-500 focus:border-[var(--sg-accent)] focus:outline-none"
+                          />
+                          {currentCommitReview !== null && (
+                            <CommitReviewPanel
+                              paths={currentCommitReview.paths}
+                              diff={currentCommitReview.diff}
+                              truncated={currentCommitReview.truncated}
+                              busy={busyAction !== null}
+                              onConfirm={() => {
+                                const review = currentCommitReview;
+                                void runMutation(
+                                  "Committing…",
+                                  () =>
+                                    confirmCommit(
+                                      selectedRow.id,
+                                      review.reviewId,
+                                      review.paths,
+                                      review.msg,
+                                    ),
+                                  "Committed changes (secret review passed).",
+                                  (err) => setCommitError(commitErrorMessage(err)),
+                                ).then((ok) => {
+                                  if (!ok) return;
+                                  setCommitMsg("");
+                                  setSelectedPaths([]);
+                                  setCommitReview(null);
+                                  void loadSnapshot();
+                                });
+                              }}
+                            />
+                          )}
+                          <button
+                            type="submit"
+                            disabled={busyAction !== null || !commitMsg.trim()}
+                            className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border sg-border-strong px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                          >
+                            Review ({selectedPaths.length}) before commit
+                          </button>
+                          {commitError !== null && (
+                            <p
+                              role="alert"
+                              className="rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11px] leading-4 text-red-600 dark:text-red-200"
+                            >
+                              {commitError}
+                            </p>
+                          )}
+                        </form>
+                      </>
+                    ) : (
+                      <p className="text-xs sg-text-muted">
+                        Working tree clean or checkout not yet trusted.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {inspectorTab === "history" && (
+                  <div>
+                    {detailLoading ? (
+                      <p className="text-xs sg-text-muted">Loading recent commits…</p>
+                    ) : detail && detail.commits.length > 0 ? (
+                      <ul className="space-y-2.5">
+                        {detail.commits.map((c) => (
+                          <li
+                            key={c.oid}
+                            className="rounded-md border sg-border sg-canvas p-2.5 text-xs"
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-[var(--sg-accent)]">
+                                <GitCommitHorizontal className="h-3.5 w-3.5" />
+                                {c.shortOid}
+                              </span>
+                              <span className="font-mono-tabular text-[10px] sg-text-faint">
+                                {formatCommitDate(c.committerEpoch)}
+                              </span>
+                            </div>
+                            <p className="mt-1 font-medium sg-text-strong">{c.subject}</p>
+                            <p className="mt-0.5 text-[11px] sg-text-muted">{c.author}</p>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <div className="flex items-center gap-2 text-xs sg-text-muted">
+                        <History className="h-4 w-4 sg-text-faint" />
+                        No commits available.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {inspectorTab === "remotes" && (
+                  <div>
+                    {detail && detail.remotes.length > 0 ? (
+                      <ul className="font-mono-tabular space-y-2 text-xs">
+                        {detail.remotes.map((r, idx) => (
+                          <li
+                            key={`${r.name}-${r.direction}-${idx}`}
+                            className="rounded-md border sg-border sg-canvas p-2.5"
+                          >
+                            <div className="flex items-center justify-between">
+                              <strong className="sg-text-strong">{r.name}</strong>
+                              <span className="rounded sg-badge px-1.5 py-0.5 text-[10px] sg-text-muted uppercase">
+                                {r.direction}
+                              </span>
+                            </div>
+                            <p className="mt-1 break-all text-[11px] sg-text-muted">
+                              <bdi>{r.url}</bdi>
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs sg-text-muted">No remotes configured.</p>
+                    )}
+                  </div>
+                )}
+
+                {inspectorTab === "notes" && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void runMutation(
+                        "Saving note…",
+                        () => saveItemAnnotation(selectedRow.id, noteDraft, selectedRow.pinned),
+                        "Private note saved.",
+                      );
+                    }}
+                    className="space-y-3"
+                  >
+                    <p className="text-xs sg-text-muted">
+                      Private local notes stay in SQLite and are never exposed to Git or MCP.
+                    </p>
+                    <textarea
+                      rows={6}
+                      value={noteDraft}
+                      onChange={(e) => setNoteDraft(e.currentTarget.value)}
+                      placeholder="Add private notes about this repository…"
+                      className="w-full rounded-md border sg-border-strong sg-canvas p-2.5 text-xs sg-text-strong placeholder-zinc-500 focus:border-[var(--sg-accent)] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md sg-btn-primary px-3 py-1.5 text-xs font-semibold"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      Save note
+                    </button>
+                  </form>
+                )}
+              </div>
+            </aside>
+          )}
+        </div>
+
+        {/* Quick Project Switcher Modal (Ctrl+K / Ctrl+P) */}
+        <QuickSwitcher
+          key={switcherSession}
+          open={switcherOpen}
+          rows={snapshot.rows}
+          onClose={() => setSwitcherOpen(false)}
+          onSelect={(row) => {
+            setActiveNav("all");
+            handleSelectRow(row);
           }}
-          onCancel={() => setPushReview(null)}
+          onLaunch={(id, launcher) => {
+            void handleLaunch(id, launcher);
+          }}
+          onFetch={(id) => {
+            void runMutation("Fetching…", () => fetchItem(id));
+          }}
         />
-      )}
 
-      {selectMode && selectedBatchIds.length > 0 && (
-        <BatchActionBar
-          selectedIds={selectedBatchIds}
-          onClear={exitSelectMode}
-          onPreview={handleBatchPreview}
-          onExecute={handleBatchExecute}
-        />
-      )}
+        {cloneModalOpen && (
+          <ClonePickerModal
+            roots={snapshot.roots}
+            busy={cloneBusy}
+            onClone={handleClone}
+            onClose={() => setCloneModalOpen(false)}
+          />
+        )}
 
-      {/* Bottom Status Bar */}
-      <footer className="font-mono-tabular sg-chrome sg-shell sg-border sg-text-faint flex h-7 shrink-0 items-center justify-between border-t px-4 text-[11px]">
-        <span>
-          Workspace: {activeWorkspace.label} · Roots: {snapshot.roots.length} · Checkouts:{" "}
-          {snapshot.totalCheckouts} · Updated {updatedLabel}
-        </span>
-        <span>
-          {health.kind === "ready"
-            ? health.data.git.available
-              ? health.data.git.version
-              : "Git missing"
-            : health.kind === "loading"
-              ? "Checking Git…"
-              : "Runtime error"}
-        </span>
-      </footer>
+        {publishModalOpen && selectedRow && (
+          <PublishFormModal
+            row={selectedRow}
+            providerAccounts={snapshot.accounts}
+            busy={publishBusy}
+            onPublish={handlePublish}
+            onClose={() => setPublishModalOpen(false)}
+            onGoToProviders={() => setActiveNav("providers")}
+          />
+        )}
+
+        {pushReview !== null && (
+          <PushReviewPanel
+            remote={pushReview.remote}
+            remoteBranch={pushReview.remoteBranch}
+            localBranch={pushReview.localBranch}
+            sourceOid={pushReview.sourceOid}
+            commits={pushReview.commits}
+            truncated={pushReview.commitsTruncated}
+            setsUpstream={pushReview.setsUpstream}
+            busy={busyAction !== null}
+            onConfirm={() => {
+              const review = pushReview;
+              void runMutation(
+                "Pushing\u2026",
+                () => pushCurrentBranch(review.itemId, review.reviewId),
+                "Branch pushed.",
+              ).then(() => {
+                setPushReview(null);
+                void loadSnapshot();
+              });
+            }}
+            onCancel={() => setPushReview(null)}
+          />
+        )}
+
+        {selectMode && selectedBatchIds.length > 0 && (
+          <BatchActionBar
+            selectedIds={selectedBatchIds}
+            onClear={exitSelectMode}
+            onPreview={handleBatchPreview}
+            onExecute={handleBatchExecute}
+          />
+        )}
+
+        {/* Bottom Status Bar */}
+        <footer className="font-mono-tabular sg-chrome sg-shell sg-border sg-text-faint flex h-7 shrink-0 items-center justify-between border-t px-4 text-[11px]">
+          <span>
+            Workspace: {activeWorkspace.label} · Roots: {snapshot.roots.length} · Checkouts:{" "}
+            {snapshot.totalCheckouts} · Updated {updatedLabel}
+          </span>
+          <span>
+            {health.kind === "ready"
+              ? health.data.git.available
+                ? health.data.git.version
+                : "Git missing"
+              : health.kind === "loading"
+                ? "Checking Git…"
+                : "Runtime error"}
+          </span>
+        </footer>
       </div>
     </>
   );

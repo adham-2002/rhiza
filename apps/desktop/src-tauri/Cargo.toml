@@ -18,8 +18,12 @@ base64 = "0.22"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 window-vibrancy = "0.8"
+raw-window-handle = "0.6"
 serde.workspace = true
 serde_json.workspace = true
 spidergit-domain.workspace = true
 spidergit-application = { workspace = true, features = ["writes", "providers"] }
 
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm"] }

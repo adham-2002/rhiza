@@ -1374,6 +1374,65 @@ export function counterpartTheme(id: string): ThemeDefinition {
   );
 }
 
+/** Split a CSS colour into channels, or null when it is not one of the shapes themes use. */
+function colorChannels(value: string): [number, number, number, number] | null {
+  const text = value.trim();
+  const hex = text.startsWith("#") ? text.slice(1) : null;
+  if (hex && (hex.length === 3 || hex.length === 6)) {
+    const full =
+      hex.length === 3
+        ? hex
+            .split("")
+            .map((c) => c + c)
+            .join("")
+        : hex;
+    const r = parseInt(full.slice(0, 2), 16);
+    const g = parseInt(full.slice(2, 4), 16);
+    const b = parseInt(full.slice(4, 6), 16);
+    if (![r, g, b].every((n) => Number.isFinite(n))) return null;
+    return [r, g, b, 1];
+  }
+  const rgba = text.match(/^rgba?\(([^)]+)\)$/i);
+  const body = rgba?.[1];
+  if (body) {
+    const parts = body.split(",").map((part) => Number(part.trim()));
+    const r = parts[0] ?? 0;
+    const g = parts[1] ?? 0;
+    const b = parts[2] ?? 0;
+    const a = parts[3] ?? 1;
+    if ([r, g, b].every((n) => Number.isFinite(n))) return [r, g, b, a];
+  }
+  return null;
+}
+
+function toHex(r: number, g: number, b: number): string {
+  const channel = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, "0");
+  return `#${channel(r)}${channel(g)}${channel(b)}`;
+}
+
+/**
+ * The colour the OS caption bar should wear for this theme: the theme's own opaque surface where it
+ * has one, otherwise its translucent chrome flattened over its tint. Returns `#rrggbb` so the
+ * runtime never has to understand alpha.
+ */
+export function captionBaseColor(tokens: ThemeTokens): string {
+  const canvas = colorChannels(tokens.canvas);
+  if (canvas && canvas[3] >= 0.9) return toHex(canvas[0], canvas[1], canvas[2]);
+  const [tr, tg, tb] = colorChannels(tokens.tint) ?? ([12, 14, 18, 1] as const);
+  const chrome = colorChannels(tokens.chrome);
+  if (!chrome) return toHex(tr, tg, tb);
+  const [cr, cg, cb, ca] = chrome;
+  return toHex(cr * ca + tr * (1 - ca), cg * ca + tg * (1 - ca), cb * ca + tb * (1 - ca));
+}
+
+/** The caption text colour: the theme's own body text colour, readable on the base above. */
+export function captionTextColor(tokens: ThemeTokens): string {
+  return tokens.text;
+}
+
 /** Paint a theme onto a root element: the mode attribute plus every token variable. */
 export function applyTheme(theme: ThemeDefinition, root?: HTMLElement | null): void {
   const target = root ?? (typeof document === "undefined" ? null : document.documentElement);

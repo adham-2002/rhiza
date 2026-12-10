@@ -220,6 +220,14 @@ export function setWindowBackdrop(material: "acrylic" | "none"): Promise<string>
   return invokeTyped<string>("set_window_backdrop", { material });
 }
 
+/**
+ * Paint the native caption bar in the app's own colours. Resolves true when Windows accepted the
+ * colours; false means this build ignores caption colouring and the caption keeps system colours.
+ */
+export function setWindowCaption(base: string, text: string, dark: boolean): Promise<boolean> {
+  return invokeTyped<boolean>("set_window_caption", { base, text, dark });
+}
+
 export function getDashboardSnapshot(): Promise<DashboardSnapshot> {
   return invokeTyped<DashboardSnapshot>("get_dashboard_snapshot");
 }
@@ -568,9 +576,7 @@ export async function pickImageFile(): Promise<string | null> {
       directory: false,
       multiple: false,
       title: "Choose a background image",
-      filters: [
-        { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] },
-      ],
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] }],
     });
     return typeof selected === "string" ? selected : null;
   } catch {

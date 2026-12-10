@@ -19,3 +19,123 @@ pub fn set_window_backdrop(window: WebviewWindow, material: String) -> String {
     }
     "none".to_string()
 }
+
+/// Parse `#rgb` or `#rrggbb` into its channels. Anything else is refused rather than guessed.
+fn parse_hex(value: &str) -> Option<(u8, u8, u8)> {
+    let hex = value.trim().strip_prefix('#')?;
+    match hex.len() {
+        3 => {
+            let b = hex.as_bytes();
+            let expand = |c: u8| -> Option<u8> {
+                let n = (c as char).to_digit(16)? as u8;
+                Some(n * 16 + n)
+            };
+            Some((expand(b[0])?, expand(b[1])?, expand(b[2])?))
+        }
+        6 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            Some((r, g, b))
+        }
+        _ => None,
+    }
+}
+
+/// Paint the native caption bar and its text in the app's own colours, so a dark window does not
+/// wear a light strip above it. Windows 11 22H2 and later honour `DWMWA_CAPTION_COLOR`; on builds
+/// that ignore it the call reports `false` and the caption keeps the system colours, which is why
+/// the UI is told the result instead of assuming it worked. The standard minimise/maximise/close
+/// controls are untouched: only their colours change.
+#[tauri::command]
+pub fn set_window_caption(window: WebviewWindow, base: String, text: String, dark: bool) -> bool {
+    let Some((br, bg, bb)) = parse_hex(&base) else {
+        return false;
+    };
+    let Some((tr, tg, tb)) = parse_hex(&text) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+
+        // Windows 10 1809+ darkens the caption with this one; the per-colour attributes below are
+        // Windows 11 22000+ only and come back E_INVALIDARG on Windows 10, so this flag is what
+        // actually takes effect there.
+        const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+        const DWMWA_BORDER_COLOR: u32 = 34;
+        const DWMWA_CAPTION_COLOR: u32 = 35;
+        const DWMWA_TEXT_COLOR: u32 = 36;
+
+        let Ok(handle) = window.window_handle() else {
+            return false;
+        };
+        let hwnd = match handle.as_raw() {
+            RawWindowHandle::Win32(win) => win.hwnd.get() as *mut core::ffi::c_void,
+            _ => return false,
+        };
+        // COLORREF is 0x00BBGGRR, the reverse of the CSS hex order.
+        let colorref =
+            |r: u8, g: u8, b: u8| -> u32 { (b as u32) << 16 | (g as u32) << 8 | r as u32 };
+
+        let dark_value: u32 = u32::from(dark);
+        let dark_rc = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark_value as *const u32 as *const core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+
+        let mut applied = dark_rc == 0;
+        for (attribute, value) in [
+            (DWMWA_CAPTION_COLOR, colorref(br, bg, bb)),
+            (DWMWA_BORDER_COLOR, colorref(br, bg, bb)),
+            (DWMWA_TEXT_COLOR, colorref(tr, tg, tb)),
+        ] {
+            let rc = unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    attribute,
+                    &value as *const u32 as *const core::ffi::c_void,
+                    std::mem::size_of::<u32>() as u32,
+                )
+            };
+            if rc != 0 {
+                applied = false;
+            }
+        }
+        applied
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (br, bg, bb, tr, tg, tb);
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_hex;
+
+    #[test]
+    fn parses_six_digit_hex() {
+        assert_eq!(parse_hex("#0c0e12"), Some((12, 14, 18)));
+        assert_eq!(parse_hex("#FFFFFF"), Some((255, 255, 255)));
+    }
+
+    #[test]
+    fn parses_three_digit_hex() {
+        assert_eq!(parse_hex("#abc"), Some((170, 187, 204)));
+    }
+
+    #[test]
+    fn refuses_colours_it_cannot_read() {
+        assert_eq!(parse_hex("rgba(1, 2, 3, 0.4)"), None);
+        assert_eq!(parse_hex("#12345"), None);
+        assert_eq!(parse_hex(""), None);
+        assert_eq!(parse_hex("FFFFFF"), None);
+    }
+}

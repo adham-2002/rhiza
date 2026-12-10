@@ -521,14 +521,12 @@ pub fn origin_url(destination: &std::path::Path) -> Option<String> {
             in_origin = line.replace(' ', "") == "[remote\"origin\"]";
             continue;
         }
-        if in_origin {
-            if let Some(rest) = line.strip_prefix("url") {
-                return Some(
-                    rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace())
-                        .trim()
-                        .to_string(),
-                );
-            }
+        if let Some(rest) = line.strip_prefix("url").filter(|_| in_origin) {
+            return Some(
+                rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace())
+                    .trim()
+                    .to_string(),
+            );
         }
     }
     None

@@ -77,10 +77,7 @@ export function GithubPublicPanel({ roots }: { roots: RootSummary[] }) {
     });
   }, [repos, query, visibility]);
 
-  const selectedIds = useMemo(
-    () => Object.keys(selected).filter((id) => selected[id]),
-    [selected],
-  );
+  const selectedIds = useMemo(() => Object.keys(selected).filter((id) => selected[id]), [selected]);
   const allVisibleSelected =
     visible.length > 0 && visible.every((repo) => selected[repo.externalId]);
 
@@ -191,7 +188,12 @@ export function GithubPublicPanel({ roots }: { roots: RootSummary[] }) {
     }
     setRuns((prev) =>
       Object.fromEntries(
-        Object.entries(prev).map(([id, run]) => [id, run.state === "pending" ? { state: "skipped" as const, message: "Skipped by the review." } : run]),
+        Object.entries(prev).map(([id, run]) => [
+          id,
+          run.state === "pending"
+            ? { state: "skipped" as const, message: "Skipped by the review." }
+            : run,
+        ]),
       ),
     );
     setCloning(false);
@@ -393,7 +395,9 @@ export function GithubPublicPanel({ roots }: { roots: RootSummary[] }) {
             <div className="mt-4 rounded-md border sg-border sg-canvas p-3.5">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h4 className="text-xs font-semibold sg-text-strong">Review before cloning</h4>
-                <p className="font-mono-tabular text-[11px] sg-text-muted">{review.destinationRoot}</p>
+                <p className="font-mono-tabular text-[11px] sg-text-muted">
+                  {review.destinationRoot}
+                </p>
               </div>
               <p className="mt-1 text-[11px] sg-text-muted">
                 {review.cloneCount} will clone, {review.skipCount} will be skipped. Nothing has been
@@ -412,9 +416,12 @@ export function GithubPublicPanel({ roots }: { roots: RootSummary[] }) {
                           : run.state === "skipped"
                             ? "Skipped"
                             : "Waiting"
-                    : STATE_LABEL[row.state] ?? row.state;
+                    : (STATE_LABEL[row.state] ?? row.state);
                   return (
-                    <li key={row.externalId} className="flex items-start justify-between gap-3 py-2">
+                    <li
+                      key={row.externalId}
+                      className="flex items-start justify-between gap-3 py-2"
+                    >
                       <div className="min-w-0">
                         <p className="truncate text-xs font-semibold sg-text-strong">
                           {row.folderName}
