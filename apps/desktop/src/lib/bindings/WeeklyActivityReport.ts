@@ -3,6 +3,11 @@ import type { RepoActivitySummary } from "./RepoActivitySummary";
 
 export type WeeklyActivityReport = { schemaVersion: number, windowStartEpoch: number, windowEndEpoch: number, timezoneLabel: string, repos: Array<RepoActivitySummary>, incomplete: boolean, 
 /**
+ * Which trusted checkouts are shallow clones, so their history stops at a fetch boundary:
+ * their commit counts are real but truncated, and are never presented as a complete history.
+ */
+truncatedCheckouts: Array<string>, 
+/**
  * Which trusted checkouts' history could not be read at all (provenance) — distinct from
  * `incomplete`, which only says *whether* anything was unreadable, not *what*.
  */

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 pub use spidergit_domain::{RepoActivitySummary, WeeklyActivityReport};
 
-pub const REPORT_SCHEMA_VERSION: u32 = 1;
+pub const REPORT_SCHEMA_VERSION: u32 = 2;
 pub const INACTIVE_THRESHOLD_SECS: i64 = 30 * 24 * 60 * 60;
 
 #[derive(Debug, Clone)]
@@ -29,12 +29,15 @@ pub struct RepoRosterEntry {
 /// absolute paths, emails, and credentials. `roster` must include every repo to report on, even
 /// one with zero commits in `commits` at all — that's what makes "no activity" (present, zero
 /// commits) distinguishable from a repo whose history couldn't be read (listed in
-/// `unavailable_checkouts`, absent from `roster` entirely).
+/// `unavailable_checkouts`, absent from `roster` entirely). A shallow checkout is neither: its
+/// history is real but stops at the shallow boundary, so it keeps its roster entry and is named
+/// in `truncated_checkouts`, which also marks the whole report `incomplete`.
 #[allow(clippy::too_many_arguments)]
 pub fn build_weekly_report(
     roster: &[RepoRosterEntry],
     commits: &[RepoCommitInput],
     unavailable_checkouts: Vec<String>,
+    truncated_checkouts: Vec<String>,
     window_start_epoch: i64,
     window_end_epoch: i64,
     now_epoch: i64,
@@ -105,7 +108,8 @@ pub fn build_weekly_report(
         window_end_epoch,
         timezone_label: timezone_label.to_string(),
         repos,
-        incomplete,
+        incomplete: incomplete || !truncated_checkouts.is_empty(),
+        truncated_checkouts,
         unavailable_checkouts,
     }
 }
@@ -161,6 +165,7 @@ mod tests {
             &roster,
             &commits,
             vec!["repo-unreadable".to_string()],
+            vec![],
             week_start,
             now,
             now,
@@ -202,6 +207,7 @@ mod tests {
             &roster,
             &[],
             vec!["repo-broken".to_string()],
+            vec![],
             week_start,
             now,
             now,
@@ -222,5 +228,44 @@ mod tests {
             !report.repos.iter().any(|r| r.repo_id == "repo-broken"),
             "an unavailable checkout must not also appear in repos"
         );
+    }
+
+    #[test]
+    fn report_names_a_shallow_checkout_as_truncated_and_marks_the_report_incomplete() {
+        // 18.2's "Reproduce" item, shallow-history case: a shallow clone's log is real but stops
+        // at the fetch boundary, so its counts must never be presented as a complete history —
+        // and unlike an unreadable checkout it keeps its roster entry.
+        let now = 1_765_200_000;
+        let week_start = now - 7 * 86_400;
+
+        let roster = vec![RepoRosterEntry {
+            repo_id: "repo-shallow".into(),
+            repo_label: "Shallow".into(),
+            has_upstream: true,
+            ahead_count: 0,
+        }];
+        let report = build_weekly_report(
+            &roster,
+            &[],
+            vec![],
+            vec!["repo-shallow".to_string()],
+            week_start,
+            now,
+            now,
+            "UTC",
+            false,
+        );
+
+        assert!(
+            report.incomplete,
+            "a truncated history must mark the report incomplete"
+        );
+        assert_eq!(report.truncated_checkouts, vec!["repo-shallow".to_string()]);
+        assert_eq!(
+            report.repos.len(),
+            1,
+            "a shallow checkout is truncated, not unavailable"
+        );
+        assert_eq!(report.repos[0].commits_in_window, 0);
     }
 }

@@ -1067,6 +1067,8 @@ impl LocalInventoryService {
     /// distinct-commit-OID dedup across clones and the 30-day-inactive flag, not a reimplemented
     /// approximation. A per-item log read failure is skipped (that repository is simply absent
     /// from the report) and marks the report `incomplete` rather than failing the whole request.
+    /// A shallow checkout is different again: its log is real but stops at the fetch boundary, so
+    /// it keeps its roster entry and is named in `truncated_checkouts`.
     pub fn get_weekly_activity_report(
         &self,
         scheduler: &OperationScheduler,
@@ -1094,6 +1096,7 @@ impl LocalInventoryService {
         let mut commits = Vec::new();
         let mut roster = Vec::new();
         let mut unavailable_checkouts = Vec::new();
+        let mut truncated_checkouts = Vec::new();
         let mut incomplete = false;
         for item_id in &item_ids {
             let repo_label = registry
@@ -1169,6 +1172,28 @@ impl LocalInventoryService {
                     });
                 }
             }
+
+            // A shallow clone's log stops at the fetch boundary. Record that instead of letting
+            // the truncated history pass as a complete one (18.2's shallow-history case).
+            let shallow = match scheduler.run_read(item_id, "weekly-report-shallow", cancel, |c| {
+                run_git_operation(
+                    &registry,
+                    item_id,
+                    &GitOperation::IsShallowRepository,
+                    &cfg,
+                    c,
+                )
+            }) {
+                Ok(Some(out)) => {
+                    out.exit_code == Some(0)
+                        && String::from_utf8_lossy(&out.stdout).trim() == "true"
+                }
+                _ => false,
+            };
+            if shallow {
+                incomplete = true;
+                truncated_checkouts.push(item_id.clone());
+            }
         }
 
         // `build_weekly_report`'s window is half-open [start, end) so a boundary commit belongs
@@ -1178,6 +1203,7 @@ impl LocalInventoryService {
             &roster,
             &commits,
             unavailable_checkouts,
+            truncated_checkouts,
             window_start_epoch,
             now_epoch + 1,
             now_epoch,
@@ -2973,6 +2999,126 @@ mod tests {
         assert_eq!(ahead.ahead_count, 1);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 18.2's "Reproduce" item, shallow-history case: a real `git clone --depth 1` leaves a real
+    /// `.git/shallow`, and its `git log` is genuine but stops at the fetch boundary. The report
+    /// must name that checkout in `truncated_checkouts` and mark itself `incomplete` instead of
+    /// presenting the truncated log as a complete history, while still keeping its roster entry
+    /// (unlike a checkout whose history could not be read at all).
+    #[test]
+    fn get_weekly_activity_report_names_a_shallow_checkout_as_truncated() {
+        let root = temp_dir("weekly-report-shallow-root");
+        let staging = temp_dir("weekly-report-shallow-src");
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+
+        // Two commits in a source repo, published to a bare repo, so a depth-1 clone is possible.
+        let source_repo = staging.join("source");
+        init_repo_with_one_commit(&source_repo);
+        let run_git_source = |args: &[&str]| {
+            let st = Command::new("git")
+                .args(args)
+                .current_dir(&source_repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+                .status()
+                .expect("git cmd");
+            assert!(st.success(), "git {args:?} failed");
+        };
+        std::fs::write(source_repo.join("second.txt"), "more\n").expect("write second file");
+        run_git_source(&["add", "second.txt"]);
+        run_git_source(&["commit", "-m", "second commit"]);
+
+        let bare_remote = staging.join("remote.git");
+        let st = Command::new("git")
+            .args(["init", "--bare", "-b", "main"])
+            .arg(&bare_remote)
+            .status()
+            .expect("git init --bare");
+        assert!(st.success());
+        run_git_source(&["remote", "add", "origin", &bare_remote.to_string_lossy()]);
+        run_git_source(&["push", "origin", "main"]);
+
+        // The shallow checkout itself: one commit of history, a real `.git/shallow` file.
+        let shallow_repo = root.join("repo-shallow");
+        let remote_url = format!(
+            "file://{}",
+            bare_remote.to_string_lossy().replace('\\', "/")
+        );
+        let st = Command::new("git")
+            .args([
+                "clone",
+                "--depth",
+                "1",
+                &remote_url,
+                &shallow_repo.to_string_lossy(),
+            ])
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .expect("git clone --depth 1");
+        assert!(st.success(), "shallow clone must succeed");
+        assert!(
+            shallow_repo.join(".git").join("shallow").exists(),
+            "the fixture must really be shallow"
+        );
+
+        {
+            let catalog = service.catalog.lock().expect("catalog lock");
+            let ws_id = service.current_workspace();
+            let root_id = catalog
+                .register_root(
+                    &ws_id,
+                    &root.to_string_lossy(),
+                    &root.to_string_lossy(),
+                    "fixture-key",
+                    3,
+                )
+                .expect("register root");
+            catalog
+                .upsert_local_item(
+                    &root_id,
+                    None,
+                    &shallow_repo.to_string_lossy(),
+                    &shallow_repo.to_string_lossy(),
+                    None,
+                    LocalItemKind::Checkout,
+                    TrustState::Trusted,
+                    1,
+                )
+                .expect("register local item");
+        }
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+        service
+            .refresh_all(&scheduler, &cancel)
+            .expect("refresh succeeds");
+
+        let report = service
+            .get_weekly_activity_report(&scheduler, &cancel)
+            .expect("weekly report succeeds");
+
+        assert_eq!(
+            report.truncated_checkouts.len(),
+            1,
+            "the shallow checkout must be named as truncated, not silently complete"
+        );
+        assert!(
+            report.incomplete,
+            "truncated history must mark the report incomplete"
+        );
+        assert_eq!(
+            report.repos.len(),
+            1,
+            "a shallow checkout keeps its roster entry, unlike an unreadable one"
+        );
+        assert!(report.unavailable_checkouts.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&staging);
     }
 
     /// `load_protected_token` is the half of the DPAPI credential path that was previously

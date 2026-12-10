@@ -30,18 +30,29 @@ impl OperationClass {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GitOperation {
     StatusPorcelainV2,
-    LogRecent { max_count: u32 },
+    LogRecent {
+        max_count: u32,
+    },
+    /// `git rev-parse --is-shallow-repository` — read-only probe of whether this checkout's
+    /// history stops at a fetch boundary (a shallow clone), so callers can say so instead of
+    /// presenting a truncated log as a complete history.
+    IsShallowRepository,
     ListRemotes,
-    LsRemote { remote: String },
-    FetchRemote { remote: String },
+    LsRemote {
+        remote: String,
+    },
+    FetchRemote {
+        remote: String,
+    },
 }
 
 impl GitOperation {
     pub fn class(&self) -> OperationClass {
         match self {
-            Self::StatusPorcelainV2 | Self::LogRecent { .. } | Self::ListRemotes => {
-                OperationClass::Status
-            }
+            Self::StatusPorcelainV2
+            | Self::LogRecent { .. }
+            | Self::ListRemotes
+            | Self::IsShallowRepository => OperationClass::Status,
             Self::LsRemote { .. } => OperationClass::Probe,
             Self::FetchRemote { .. } => OperationClass::Fetch,
         }
@@ -49,7 +60,7 @@ impl GitOperation {
 
     pub fn validate(&self) -> Result<(), TrustError> {
         match self {
-            Self::StatusPorcelainV2 | Self::ListRemotes => Ok(()),
+            Self::StatusPorcelainV2 | Self::ListRemotes | Self::IsShallowRepository => Ok(()),
             Self::LogRecent { max_count } => {
                 if *max_count == 0 || *max_count > 200 {
                     return Err(TrustError::InvalidOperand(
@@ -95,6 +106,12 @@ impl GitOperation {
             }
             Self::ListRemotes => {
                 args.extend(["remote".to_string(), "-v".to_string()]);
+            }
+            Self::IsShallowRepository => {
+                args.extend([
+                    "rev-parse".to_string(),
+                    "--is-shallow-repository".to_string(),
+                ]);
             }
             Self::LsRemote { remote } => {
                 args.extend(["ls-remote".to_string(), "--".to_string(), remote.clone()]);

@@ -28,6 +28,9 @@ pub struct WeeklyActivityReport {
     pub timezone_label: String,
     pub repos: Vec<RepoActivitySummary>,
     pub incomplete: bool,
+    /// Which trusted checkouts are shallow clones, so their history stops at a fetch boundary:
+    /// their commit counts are real but truncated, and are never presented as a complete history.
+    pub truncated_checkouts: Vec<String>,
     /// Which trusted checkouts' history could not be read at all (provenance) — distinct from
     /// `incomplete`, which only says *whether* anything was unreadable, not *what*.
     pub unavailable_checkouts: Vec<String>,
