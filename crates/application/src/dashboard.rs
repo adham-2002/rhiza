@@ -1092,6 +1092,8 @@ impl LocalInventoryService {
         };
 
         let mut commits = Vec::new();
+        let mut roster = Vec::new();
+        let mut unavailable_checkouts = Vec::new();
         let mut incomplete = false;
         for item_id in &item_ids {
             let repo_label = registry
@@ -1100,7 +1102,28 @@ impl LocalInventoryService {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| item_id.clone());
 
-            match scheduler.run_read(item_id, "weekly-report-log", cancel, |c| {
+            // Reuse the catalog's last persisted observation for ahead/upstream/unborn state —
+            // the same per-checkout status every other dashboard view already relies on, not a
+            // fresh Git call (plan 18.2: "separate no upstream from ahead").
+            let status_json: Option<String> = {
+                let catalog = self.catalog.lock().expect("catalog lock");
+                catalog
+                    .connection()
+                    .query_row(
+                        "SELECT o.status_json FROM local_item li
+                         LEFT JOIN observation o ON o.local_item_id = li.id
+                         WHERE li.id = ?1",
+                        [item_id],
+                        |r| r.get(0),
+                    )
+                    .ok()
+            };
+            let (status, ..) = parse_observation_json(status_json.as_deref());
+            let has_upstream = status.as_ref().is_some_and(|s| s.upstream.is_some());
+            let ahead_count = status.as_ref().and_then(|s| s.ahead).unwrap_or(0);
+            let is_unborn = status.as_ref().is_some_and(|s| s.unborn);
+
+            let log_result = scheduler.run_read(item_id, "weekly-report-log", cancel, |c| {
                 run_git_operation(
                     &registry,
                     item_id,
@@ -1108,20 +1131,43 @@ impl LocalInventoryService {
                     &cfg,
                     c,
                 )
-            }) {
-                Ok(Some(out)) if out.exit_code == Some(0) => {
-                    for commit in parse_log_bytes(&out.stdout) {
-                        commits.push(crate::report::RepoCommitInput {
-                            repo_id: item_id.clone(),
-                            repo_label: repo_label.clone(),
-                            commit_oid: commit.oid,
-                            committer_epoch: commit.committer_epoch,
-                        });
-                    }
+            });
+
+            // A genuinely unreadable checkout is excluded from the roster entirely (listed in
+            // `unavailable_checkouts` instead) — it never gets a fabricated zero-commit entry.
+            // An unborn branch (no commits yet) is a known, legitimate zero-activity state, not
+            // an unreadable one, so it still gets a normal roster entry with zero commits.
+            let unreadable = match &log_result {
+                Ok(Some(out)) if out.exit_code == Some(0) => false,
+                Ok(Some(_)) => !is_unborn,
+                Ok(None) => false,
+                Err(_) => true,
+            };
+
+            if unreadable {
+                incomplete = true;
+                unavailable_checkouts.push(item_id.clone());
+                continue;
+            }
+
+            roster.push(crate::report::RepoRosterEntry {
+                repo_id: item_id.clone(),
+                repo_label: repo_label.clone(),
+                has_upstream,
+                ahead_count,
+            });
+
+            if let Ok(Some(out)) = log_result
+                && out.exit_code == Some(0)
+            {
+                for commit in parse_log_bytes(&out.stdout) {
+                    commits.push(crate::report::RepoCommitInput {
+                        repo_id: item_id.clone(),
+                        repo_label: repo_label.clone(),
+                        commit_oid: commit.oid,
+                        committer_epoch: commit.committer_epoch,
+                    });
                 }
-                Ok(Some(_)) => incomplete = true,
-                Ok(None) => {}
-                Err(_) => incomplete = true,
             }
         }
 
@@ -1129,7 +1175,9 @@ impl LocalInventoryService {
         // to exactly one interval; passing `now_epoch` itself as `window_end_epoch` would exclude
         // a commit made in the very same second as this call, which is not "outside the window."
         Ok(crate::report::build_weekly_report(
+            &roster,
             &commits,
+            unavailable_checkouts,
             window_start_epoch,
             now_epoch + 1,
             now_epoch,
@@ -2798,6 +2846,131 @@ mod tests {
             assert!(!repo.inactive_over_30_days);
             assert!(repo.last_commit_epoch.is_some());
         }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn get_weekly_activity_report_separates_unborn_zero_activity_from_ahead_and_upstream() {
+        // 18.2's "separate no upstream from ahead" and "no activity and unknown history differ":
+        // an unborn repo (genuinely zero commits, a known state) must still appear in `repos`
+        // with zero commits, and a repo that's ahead of a real upstream must report that
+        // distinctly from one with no upstream at all.
+        let root = temp_dir("weekly-report-separations");
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+
+        let normal_repo = root.join("repo-normal");
+        init_repo_with_one_commit(&normal_repo);
+
+        let unborn_repo = root.join("repo-unborn");
+        std::fs::create_dir_all(&unborn_repo).expect("create unborn repo dir");
+        let st = Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&unborn_repo)
+            .status()
+            .expect("git init");
+        assert!(st.success());
+
+        let ahead_repo = root.join("repo-ahead");
+        init_repo_with_one_commit(&ahead_repo);
+        let bare_remote = root.join("remote.git");
+        let st = Command::new("git")
+            .args(["init", "--bare", "-b", "main"])
+            .arg(&bare_remote)
+            .status()
+            .expect("git init --bare");
+        assert!(st.success());
+        let run_git_ahead = |args: &[&str]| {
+            let st = Command::new("git")
+                .args(args)
+                .current_dir(&ahead_repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+                .status()
+                .expect("git cmd");
+            assert!(st.success());
+        };
+        run_git_ahead(&["remote", "add", "origin", &bare_remote.to_string_lossy()]);
+        run_git_ahead(&["push", "-u", "origin", "main"]);
+        std::fs::write(ahead_repo.join("second.txt"), "more\n").expect("write second file");
+        run_git_ahead(&["add", "second.txt"]);
+        run_git_ahead(&["commit", "-m", "ahead by one"]);
+
+        {
+            let catalog = service.catalog.lock().expect("catalog lock");
+            let ws_id = service.current_workspace();
+            let root_id = catalog
+                .register_root(
+                    &ws_id,
+                    &root.to_string_lossy(),
+                    &root.to_string_lossy(),
+                    "fixture-key",
+                    3,
+                )
+                .expect("register root");
+            for repo in [&normal_repo, &unborn_repo, &ahead_repo] {
+                catalog
+                    .upsert_local_item(
+                        &root_id,
+                        None,
+                        &repo.to_string_lossy(),
+                        &repo.to_string_lossy(),
+                        None,
+                        LocalItemKind::Checkout,
+                        TrustState::Trusted,
+                        1,
+                    )
+                    .expect("register local item");
+            }
+        }
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+        // Populate the observation table (ahead/upstream/unborn) the report reads from.
+        service
+            .refresh_all(&scheduler, &cancel)
+            .expect("refresh succeeds");
+
+        let report = service
+            .get_weekly_activity_report(&scheduler, &cancel)
+            .expect("weekly report succeeds");
+
+        assert_eq!(
+            report.repos.len(),
+            3,
+            "the unborn repo must appear, not be silently dropped"
+        );
+        assert!(report.unavailable_checkouts.is_empty());
+
+        let normal = report
+            .repos
+            .iter()
+            .find(|r| r.repo_label == "repo-normal")
+            .expect("normal repo present");
+        assert_eq!(normal.commits_in_window, 1);
+        assert!(!normal.has_upstream);
+        assert_eq!(normal.ahead_count, 0);
+
+        let unborn = report
+            .repos
+            .iter()
+            .find(|r| r.repo_label == "repo-unborn")
+            .expect("unborn repo present, not dropped");
+        assert_eq!(unborn.commits_in_window, 0);
+        assert_eq!(unborn.last_commit_epoch, None);
+        assert!(unborn.inactive_over_30_days);
+        assert!(!unborn.has_upstream);
+
+        let ahead = report
+            .repos
+            .iter()
+            .find(|r| r.repo_label == "repo-ahead")
+            .expect("ahead repo present");
+        assert!(ahead.has_upstream);
+        assert_eq!(ahead.ahead_count, 1);
 
         let _ = std::fs::remove_dir_all(&root);
     }

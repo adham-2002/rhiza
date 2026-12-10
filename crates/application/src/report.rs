@@ -13,23 +13,58 @@ pub struct RepoCommitInput {
     pub committer_epoch: i64,
 }
 
+/// One trusted checkout's identity and current ahead/upstream state, independent of whether it
+/// contributed any commits this window — every roster entry appears in the final report (even
+/// with zero commits), so "genuinely no activity" and "silently absent" are never the same thing.
+#[derive(Debug, Clone)]
+pub struct RepoRosterEntry {
+    pub repo_id: String,
+    pub repo_label: String,
+    pub has_upstream: bool,
+    pub ahead_count: u32,
+}
+
 /// Computes distinct reachable commit OIDs per logical repository over `[window_start, window_end)`.
 /// Deduplicates identical commit OIDs across multiple clones of the same repository and omits
-/// absolute paths, emails, and credentials.
+/// absolute paths, emails, and credentials. `roster` must include every repo to report on, even
+/// one with zero commits in `commits` at all — that's what makes "no activity" (present, zero
+/// commits) distinguishable from a repo whose history couldn't be read (listed in
+/// `unavailable_checkouts`, absent from `roster` entirely).
+#[allow(clippy::too_many_arguments)]
 pub fn build_weekly_report(
+    roster: &[RepoRosterEntry],
     commits: &[RepoCommitInput],
+    unavailable_checkouts: Vec<String>,
     window_start_epoch: i64,
     window_end_epoch: i64,
     now_epoch: i64,
     timezone_label: &str,
     incomplete: bool,
 ) -> WeeklyActivityReport {
-    let mut by_repo: HashMap<String, (String, HashSet<String>, Option<i64>)> = HashMap::new();
+    // (repo_label, distinct in-window commit OIDs, last-seen commit epoch, has_upstream, ahead_count)
+    type RepoAccumulator = (String, HashSet<String>, Option<i64>, bool, u32);
+    let mut by_repo: HashMap<String, RepoAccumulator> = HashMap::new();
+
+    for entry in roster {
+        by_repo.insert(
+            entry.repo_id.clone(),
+            (
+                entry.repo_label.clone(),
+                HashSet::new(),
+                None,
+                entry.has_upstream,
+                entry.ahead_count,
+            ),
+        );
+    }
 
     for c in commits {
-        let entry = by_repo
-            .entry(c.repo_id.clone())
-            .or_insert_with(|| (c.repo_label.clone(), HashSet::new(), None));
+        let Some(entry) = by_repo.get_mut(&c.repo_id) else {
+            // A commit for a repo not in the roster is treated as data to ignore rather than a
+            // reason to fabricate a roster entry — the roster is the source of truth for which
+            // repos exist in this report.
+            continue;
+        };
 
         entry.2 = Some(
             entry
@@ -45,18 +80,22 @@ pub fn build_weekly_report(
 
     let mut repos: Vec<RepoActivitySummary> = by_repo
         .into_iter()
-        .map(|(repo_id, (repo_label, oids, last_epoch))| {
-            let inactive_over_30_days = last_epoch
-                .map(|last| now_epoch.saturating_sub(last) > INACTIVE_THRESHOLD_SECS)
-                .unwrap_or(true);
-            RepoActivitySummary {
-                repo_id,
-                repo_label,
-                commits_in_window: oids.len() as u32,
-                last_commit_epoch: last_epoch,
-                inactive_over_30_days,
-            }
-        })
+        .map(
+            |(repo_id, (repo_label, oids, last_epoch, has_upstream, ahead_count))| {
+                let inactive_over_30_days = last_epoch
+                    .map(|last| now_epoch.saturating_sub(last) > INACTIVE_THRESHOLD_SECS)
+                    .unwrap_or(true);
+                RepoActivitySummary {
+                    repo_id,
+                    repo_label,
+                    commits_in_window: oids.len() as u32,
+                    last_commit_epoch: last_epoch,
+                    inactive_over_30_days,
+                    has_upstream,
+                    ahead_count,
+                }
+            },
+        )
         .collect();
     repos.sort_by(|a, b| a.repo_label.cmp(&b.repo_label));
 
@@ -67,6 +106,7 @@ pub fn build_weekly_report(
         timezone_label: timezone_label.to_string(),
         repos,
         incomplete,
+        unavailable_checkouts,
     }
 }
 
@@ -80,6 +120,20 @@ mod tests {
         let week_start = now - 7 * 86_400;
         let old = now - 45 * 86_400;
 
+        let roster = vec![
+            RepoRosterEntry {
+                repo_id: "repo-1".into(),
+                repo_label: "API".into(),
+                has_upstream: true,
+                ahead_count: 2,
+            },
+            RepoRosterEntry {
+                repo_id: "repo-2".into(),
+                repo_label: "Legacy".into(),
+                has_upstream: false,
+                ahead_count: 0,
+            },
+        ];
         let commits = vec![
             // Same OID reported by two clones of repo-1 -> must count ONCE
             RepoCommitInput {
@@ -103,13 +157,70 @@ mod tests {
             },
         ];
 
-        let report = build_weekly_report(&commits, week_start, now, now, "UTC", false);
+        let report = build_weekly_report(
+            &roster,
+            &commits,
+            vec!["repo-unreadable".to_string()],
+            week_start,
+            now,
+            now,
+            "UTC",
+            true,
+        );
         assert_eq!(report.repos.len(), 2);
         assert_eq!(report.repos[0].repo_label, "API");
         assert_eq!(report.repos[0].commits_in_window, 1);
         assert!(!report.repos[0].inactive_over_30_days);
+        assert!(report.repos[0].has_upstream);
+        assert_eq!(report.repos[0].ahead_count, 2);
         assert_eq!(report.repos[1].repo_label, "Legacy");
         assert_eq!(report.repos[1].commits_in_window, 0);
         assert!(report.repos[1].inactive_over_30_days);
+        assert!(!report.repos[1].has_upstream);
+        assert_eq!(
+            report.unavailable_checkouts,
+            vec!["repo-unreadable".to_string()]
+        );
+    }
+
+    #[test]
+    fn report_includes_a_roster_entry_with_zero_commits_distinct_from_an_unavailable_one() {
+        // 18.2's "no activity and unknown history differ": a repo with genuinely zero commits
+        // in its history must still appear (with commits_in_window: 0), never silently dropped
+        // the way an unreadable checkout is (listed in unavailable_checkouts, absent from
+        // roster/repos entirely).
+        let now = 1_765_200_000;
+        let week_start = now - 7 * 86_400;
+
+        let roster = vec![RepoRosterEntry {
+            repo_id: "repo-empty".into(),
+            repo_label: "Brand New".into(),
+            has_upstream: false,
+            ahead_count: 0,
+        }];
+        let report = build_weekly_report(
+            &roster,
+            &[],
+            vec!["repo-broken".to_string()],
+            week_start,
+            now,
+            now,
+            "UTC",
+            true,
+        );
+
+        assert_eq!(report.repos.len(), 1);
+        assert_eq!(report.repos[0].repo_id, "repo-empty");
+        assert_eq!(report.repos[0].commits_in_window, 0);
+        assert_eq!(report.repos[0].last_commit_epoch, None);
+        assert!(report.repos[0].inactive_over_30_days);
+        assert_eq!(
+            report.unavailable_checkouts,
+            vec!["repo-broken".to_string()]
+        );
+        assert!(
+            !report.repos.iter().any(|r| r.repo_id == "repo-broken"),
+            "an unavailable checkout must not also appear in repos"
+        );
     }
 }

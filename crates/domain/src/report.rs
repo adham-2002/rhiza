@@ -10,6 +10,10 @@ pub struct RepoActivitySummary {
     #[cfg_attr(feature = "ts-bindings", ts(type = "number | null"))]
     pub last_commit_epoch: Option<i64>,
     pub inactive_over_30_days: bool,
+    /// `false` for a checkout with no configured upstream at all — distinct from `ahead_count`,
+    /// which only has meaning when an upstream exists.
+    pub has_upstream: bool,
+    pub ahead_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -24,4 +28,7 @@ pub struct WeeklyActivityReport {
     pub timezone_label: String,
     pub repos: Vec<RepoActivitySummary>,
     pub incomplete: bool,
+    /// Which trusted checkouts' history could not be read at all (provenance) — distinct from
+    /// `incomplete`, which only says *whether* anything was unreadable, not *what*.
+    pub unavailable_checkouts: Vec<String>,
 }
