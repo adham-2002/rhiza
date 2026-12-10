@@ -72,6 +72,7 @@ pub fn run() {
             commands::dashboard::open_in_launcher,
             commands::dashboard::open_search_result,
             commands::dashboard::search_code,
+            commands::dashboard::search_stream,
             commands::dashboard::get_launcher_settings,
             commands::dashboard::save_launcher_settings
         ])

@@ -23,6 +23,20 @@ impl LocalInventoryService {
         scheduler: &OperationScheduler,
         cancel: &CancelToken,
     ) -> Result<SearchResults, IpcError> {
+        self.search_code_observed(query, regex_mode, scheduler, cancel, &mut |_, _, _| {})
+    }
+
+    /// The same sweep as `search_code`, but every checkout's matches are handed to `on_checkout`
+    /// the moment that checkout finishes, so a caller can show results while the walk is still
+    /// running instead of holding everything back until the last checkout is done.
+    pub fn search_code_observed(
+        &self,
+        query: &str,
+        regex_mode: bool,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+        on_checkout: &mut dyn FnMut(&str, &[SearchMatch], u32),
+    ) -> Result<SearchResults, IpcError> {
         let ws_id = self.current_workspace();
         let (registry, item_ids) = {
             let catalog = self.catalog.lock().expect("catalog lock");
@@ -101,10 +115,11 @@ impl LocalInventoryService {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| item_id.clone());
+            let mut checkout_matches: Vec<SearchMatch> = Vec::new();
             for m in parse_ripgrep_json(&out.stdout) {
-                if matches.len() >= DEFAULT_SEARCH_MATCH_CAP {
+                if matches.len() + checkout_matches.len() >= DEFAULT_SEARCH_MATCH_CAP {
                     truncated = true;
-                    break 'checkouts;
+                    break;
                 }
                 // `build_ripgrep_argv` passes the absolute checkout dir as the search path, so
                 // ripgrep's own output is absolute too — strip it back to checkout-relative
@@ -114,13 +129,20 @@ impl LocalInventoryService {
                     .strip_prefix(&checkout_dir)
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or(m.path);
-                matches.push(SearchMatch {
+                checkout_matches.push(SearchMatch {
                     checkout_id: item_id.clone(),
                     checkout_label: label.clone(),
                     path: relative_path,
                     line_number: m.line_number,
                     line_text: m.line_text,
                 });
+            }
+            if !checkout_matches.is_empty() {
+                on_checkout(&label, &checkout_matches, searched_checkouts);
+                matches.extend(checkout_matches);
+            }
+            if truncated {
+                break 'checkouts;
             }
         }
 

@@ -3,10 +3,10 @@ use spidergit_application::{LocalInventoryService, OperationScheduler};
 use spidergit_domain::{
     BatchExecutionReport, BulkMetadataPatch, BulkOperationKind, BulkPreviewRow, CheckoutDetail,
     CommitPreview, DashboardSnapshot, IpcError, IpcErrorCode, LauncherSettings, ManifestKind,
-    SearchResults, WeeklyActivityReport,
+    SearchMatch, SearchResults, WeeklyActivityReport,
 };
 use std::sync::Arc;
-use tauri::State;
+use tauri::{Emitter, State};
 
 #[tauri::command]
 pub fn get_dashboard_snapshot(
@@ -373,6 +373,60 @@ pub async fn search_code(
     tauri::async_runtime::spawn_blocking(move || {
         let cancel = scheduler.register_job_token("search");
         inventory.search_code(&query, regex_mode, &scheduler, &cancel)
+    })
+    .await
+    .map_err(|err| {
+        IpcError::new(
+            IpcErrorCode::Internal,
+            format!("Search stopped unexpectedly: {err}"),
+            false,
+        )
+    })?
+}
+
+/// One checkout's worth of matches, pushed to the window while a search is still running.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchCheckoutEvent {
+    query: String,
+    checkout_label: String,
+    matches: Vec<SearchMatch>,
+    searched_checkouts: u32,
+}
+
+#[tauri::command]
+pub async fn search_stream(
+    app: tauri::AppHandle,
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
+    query: String,
+    regex_mode: bool,
+) -> Result<SearchResults, IpcError> {
+    // The same sweep as `search_code`, except each checkout's matches are emitted to the window as
+    // soon as that checkout finishes. A wide workspace therefore fills in progressively instead of
+    // showing nothing until the last checkout is done. The final return value is still the complete,
+    // authoritative result, so a dropped event costs display time, never correctness.
+    let inventory = Arc::clone(&inventory);
+    let scheduler = Arc::clone(&scheduler);
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel = scheduler.register_job_token("search");
+        let event_query = query.clone();
+        inventory.search_code_observed(
+            &query,
+            regex_mode,
+            &scheduler,
+            &cancel,
+            &mut |label, matches, searched| {
+                let payload = SearchCheckoutEvent {
+                    query: event_query.clone(),
+                    checkout_label: label.to_string(),
+                    matches: matches.to_vec(),
+                    searched_checkouts: searched,
+                };
+                // A window that went away is not a search failure; the sweep still finishes.
+                let _ = app.emit("search://checkout", payload);
+            },
+        )
     })
     .await
     .map_err(|err| {

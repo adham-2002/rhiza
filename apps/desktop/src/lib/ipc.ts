@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { BatchExecutionReport } from "./bindings/BatchExecutionReport";
 import type { BatchProgress } from "./bindings/BatchProgress";
@@ -16,6 +17,7 @@ import type { InitPreview } from "./bindings/InitPreview";
 import type { PublishPreview } from "./bindings/PublishPreview";
 import type { LauncherSettings } from "./bindings/LauncherSettings";
 import type { ManifestKind } from "./bindings/ManifestKind";
+import type { SearchMatch } from "./bindings/SearchMatch";
 import type { SearchResults } from "./bindings/SearchResults";
 import type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
 
@@ -427,6 +429,28 @@ export function getWeeklyActivityReport(): Promise<WeeklyActivityReport> {
  * `unavailable` IpcError if ripgrep isn't installed — every other feature stays unaffected. */
 export function searchCode(query: string, regexMode: boolean): Promise<SearchResults> {
   return invokeTyped<SearchResults>("search_code", { query, regexMode });
+}
+
+/** One checkout's matches, pushed on the `search://checkout` event while a search is running. */
+export interface SearchCheckoutEvent {
+  readonly query: string;
+  readonly checkoutLabel: string;
+  readonly matches: SearchMatch[];
+  readonly searchedCheckouts: number;
+}
+
+/** Same search as `searchCode`, but each checkout's matches arrive on `search://checkout` as that
+ * checkout finishes. The promise still resolves with the complete result at the end. */
+export function searchStream(query: string, regexMode: boolean): Promise<SearchResults> {
+  return invokeTyped<SearchResults>("search_stream", { query, regexMode });
+}
+
+/** Subscribes to the per-checkout results a running search pushes. Resolves with the unsubscribe
+ * function; the caller must call it when the view goes away. */
+export function onSearchCheckout(
+  handler: (payload: SearchCheckoutEvent) => void,
+): Promise<() => void> {
+  return listen<SearchCheckoutEvent>("search://checkout", (event) => handler(event.payload));
 }
 
 export type LocalLauncher = "vscode" | "terminal" | "explorer" | "remote";
