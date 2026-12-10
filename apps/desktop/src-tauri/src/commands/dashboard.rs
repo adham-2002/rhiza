@@ -2,8 +2,8 @@ use spidergit_application::writes::ReviewStore;
 use spidergit_application::{LocalInventoryService, OperationScheduler};
 use spidergit_domain::{
     BatchExecutionReport, BulkMetadataPatch, BulkOperationKind, BulkPreviewRow, CheckoutDetail,
-    CommitPreview, DashboardSnapshot, IpcError, LauncherSettings, ManifestKind, SearchResults,
-    WeeklyActivityReport,
+    CommitPreview, DashboardSnapshot, IpcError, IpcErrorCode, LauncherSettings, ManifestKind,
+    SearchResults, WeeklyActivityReport,
 };
 use std::sync::Arc;
 use tauri::State;
@@ -359,12 +359,27 @@ pub fn save_launcher_settings(
 }
 
 #[tauri::command]
-pub fn search_code(
+pub async fn search_code(
     inventory: State<'_, Arc<LocalInventoryService>>,
     scheduler: State<'_, Arc<OperationScheduler>>,
     query: String,
     regex_mode: bool,
 ) -> Result<SearchResults, IpcError> {
-    let cancel = scheduler.register_job_token("search");
-    inventory.search_code(&query, regex_mode, &scheduler, &cancel)
+    // A synchronous Tauri command runs on the main thread, so the whole window stopped
+    // repainting and taking input while ripgrep walked every checkout. The sweep now runs on a
+    // blocking worker and the command awaits it, leaving the UI thread free.
+    let inventory = Arc::clone(&inventory);
+    let scheduler = Arc::clone(&scheduler);
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel = scheduler.register_job_token("search");
+        inventory.search_code(&query, regex_mode, &scheduler, &cancel)
+    })
+    .await
+    .map_err(|err| {
+        IpcError::new(
+            IpcErrorCode::Internal,
+            format!("Search stopped unexpectedly: {err}"),
+            false,
+        )
+    })?
 }
