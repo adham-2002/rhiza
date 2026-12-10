@@ -130,6 +130,36 @@ export function BatchActionBar({
     }
   }
 
+  // Eligibility is checked as soon as the selection or the operation changes, so the per-repo
+  // answer is on screen without a separate Preview click. Everything that sets state happens
+  // inside the async body, never synchronously in the effect.
+  const selectionKey = selectedIds.join(",");
+  useEffect(() => {
+    if (selectionKey === "") return;
+    let live = true;
+    const check = async () => {
+      setPhase({ kind: "previewing" });
+      try {
+        const ids = selectionKey.split(",");
+        const patch: BulkMetadataPatch | undefined =
+          op === "metadata_assign"
+            ? {
+                note: noteDraft.trim() === "" ? null : noteDraft.trim(),
+                pinned: pinChoice === "keep" ? null : pinChoice === "pin",
+              }
+            : undefined;
+        const rows = patch ? await onPreview(op, ids, patch) : await onPreview(op, ids);
+        if (live) setPhase({ kind: "previewed", rows });
+      } catch (err) {
+        if (live) setPhase({ kind: "error", message: normalizeIpcError(err).safeMessage });
+      }
+    };
+    void check();
+    return () => {
+      live = false;
+    };
+  }, [selectionKey, op, noteDraft, pinChoice, onPreview]);
+
   const eligibleCount =
     phase.kind === "previewed" ? phase.rows.filter((r) => r.disposition === "Eligible").length : 0;
 
@@ -178,16 +208,11 @@ export function BatchActionBar({
           </>
         )}
 
-        {phase.kind !== "previewed" && phase.kind !== "done" && (
-          <button
-            type="button"
-            disabled={phase.kind === "previewing"}
-            onClick={() => void handlePreview()}
-            className="sg-btn-secondary inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition disabled:opacity-50"
-          >
+        {phase.kind === "previewing" && (
+          <span className="sg-text-muted inline-flex items-center gap-1.5 text-xs">
             <Eye className="h-3.5 w-3.5" />
-            {phase.kind === "previewing" ? "Previewing…" : "Preview"}
-          </button>
+            Checking each repository…
+          </span>
         )}
 
         {phase.kind === "previewed" && (
@@ -195,6 +220,13 @@ export function BatchActionBar({
             <span className="sg-text-muted text-xs">
               {eligibleCount} of {phase.rows.length} eligible
             </span>
+            <button
+              type="button"
+              onClick={() => void handlePreview()}
+              className="sg-text-muted cursor-pointer text-xs underline decoration-dotted transition hover:sg-text-strong"
+            >
+              Recheck
+            </button>
             <button
               type="button"
               onClick={() => void handleRun()}

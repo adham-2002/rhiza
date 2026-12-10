@@ -9,7 +9,7 @@ afterEach(() => {
 });
 
 describe("BatchActionBar", () => {
-  it("requires a preview before Run becomes available, and Run is called with the previewed op", async () => {
+  it("checks eligibility as soon as a selection exists, and Run uses the checked op", async () => {
     const previewRows: BulkPreviewRow[] = [
       { checkoutId: "a", disposition: "Eligible", detail: null },
       { checkoutId: "b", disposition: { Blocked: "diverged from upstream" }, detail: null },
@@ -34,9 +34,6 @@ describe("BatchActionBar", () => {
       />,
     );
 
-    expect(screen.queryByRole("button", { name: "Run" })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
     await waitFor(() => expect(onPreview).toHaveBeenCalledWith("refresh", ["a", "b"]));
 
     expect(await screen.findByText(/1 of 2 eligible/i)).toBeInTheDocument();
@@ -47,7 +44,7 @@ describe("BatchActionBar", () => {
     expect(await screen.findByText(/1 succeeded, 0 failed, 0 skipped/i)).toBeInTheDocument();
   });
 
-  it("resets to idle (hiding Run) when the operation is changed after a preview", async () => {
+  it("re-checks eligibility for the new operation when it is changed, hiding Run meanwhile", async () => {
     const onPreview = vi
       .fn()
       .mockResolvedValue([{ checkoutId: "a", disposition: "Eligible", detail: null }]);
@@ -60,12 +57,13 @@ describe("BatchActionBar", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
     await screen.findByText(/1 of 1 eligible/i);
 
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "fetch" } });
     expect(screen.queryByRole("button", { name: "Run" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Preview" })).toBeInTheDocument();
+
+    await waitFor(() => expect(onPreview).toHaveBeenCalledWith("fetch", ["a"]));
+    expect(await screen.findByRole("button", { name: "Run" })).toBeInTheDocument();
   });
 
   it("calls onClear when Clear is clicked", () => {
@@ -107,7 +105,6 @@ describe("BatchActionBar", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
     fireEvent.click(await screen.findByRole("button", { name: "Run" }));
 
     expect(await screen.findByText("1 of 3 done, 1 running, 1 queued")).toBeInTheDocument();
@@ -153,7 +150,6 @@ describe("BatchActionBar", () => {
     });
     fireEvent.change(screen.getByLabelText("Pin to assign"), { target: { value: "pin" } });
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
     await waitFor(() =>
       expect(onPreview).toHaveBeenCalledWith("metadata_assign", ["a", "b"], {
         note: "review me",
