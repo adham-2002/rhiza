@@ -3553,6 +3553,7 @@ name = "spidergit-desktop"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "spidergit-application",
@@ -3562,6 +3563,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
  "window-vibrancy",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
