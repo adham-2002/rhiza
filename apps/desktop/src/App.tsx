@@ -2236,13 +2236,15 @@ function AppContent({
                           <div className="flex items-center gap-1">
                             <button
                               type="button"
+                              title={`Open the inspector for ${row.name}`}
+                              aria-label={`Open the inspector for ${row.name}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                void handleLaunch(row.id, "explorer");
+                                handleSelectRow(row);
                               }}
                               className="sg-pill sg-pill-btn inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition"
                             >
-                              <FolderOpen className="h-3 w-3" />
+                              <ChevronRight className="h-3 w-3" />
                               Open
                             </button>
                             <button
@@ -2891,13 +2893,14 @@ function AppContent({
               </button>
               <button
                 type="button"
+                title="Reveal this folder in File Explorer"
                 onClick={() => {
                   void handleLaunch(selectedRow.id, "explorer");
                 }}
                 className="inline-flex cursor-pointer items-center gap-1 rounded border sg-border-strong sg-badge px-2 py-1 text-xs sg-text sg-row"
               >
                 <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-                Folder
+                Reveal folder
               </button>
               {selectedRow.kind === "checkout" && selectedRow.trust === "trusted" && (
                 <>
