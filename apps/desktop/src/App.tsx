@@ -90,6 +90,7 @@ import { useDashboardStore } from "./lib/store.ts";
 import { RootPicker } from "./features/roots/RootPicker.tsx";
 import { LauncherSettingsPanel } from "./features/settings/LauncherSettingsPanel.tsx";
 import { ActivityView } from "./features/activity/ActivityView.tsx";
+import { SearchView } from "./features/search/SearchView.tsx";
 import { QuickSwitcher } from "./features/switcher/QuickSwitcher.tsx";
 import "./App.css";
 
@@ -868,6 +869,17 @@ function AppContent({
 
             <button
               type="button"
+              onClick={() => setActiveNav("search")}
+              className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                activeNav === "search" ? "sg-nav-active" : "sg-nav-idle"
+              }`}
+            >
+              <Search className="h-4 w-4 shrink-0" />
+              <span>Search</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveNav("attention")}
               className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-[13px] font-medium transition ${
                 activeNav === "attention" ? "sg-nav-active" : "sg-nav-idle"
@@ -1104,6 +1116,8 @@ function AppContent({
               }}
               onSelectRepo={handleSelectRow}
             />
+          ) : activeNav === "search" ? (
+            <SearchView onOpenInIde={(itemId) => void handleLaunch(itemId, "vscode")} />
           ) : activeNav === "providers" ? (
             <div className="mx-auto max-w-3xl space-y-5">
               <div>

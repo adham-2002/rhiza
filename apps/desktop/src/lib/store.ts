@@ -3,6 +3,7 @@ import { create } from "zustand";
 export type NavSection =
   | "all"
   | "activity"
+  | "search"
   | "attention"
   | "starred"
   | "remote"
