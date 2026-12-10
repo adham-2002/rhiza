@@ -16,6 +16,8 @@ import type { IpcErrorCode } from "./bindings/IpcErrorCode";
 import type { InitPreview } from "./bindings/InitPreview";
 import type { PublishPreview } from "./bindings/PublishPreview";
 import type { LauncherSettings } from "./bindings/LauncherSettings";
+import type { AppearanceBackground } from "./bindings/AppearanceBackground";
+import type { BackgroundSource } from "./bindings/BackgroundSource";
 import type { ManifestKind } from "./bindings/ManifestKind";
 import type { SearchMatch } from "./bindings/SearchMatch";
 import type { SearchResults } from "./bindings/SearchResults";
@@ -42,6 +44,8 @@ export type { IpcErrorCode } from "./bindings/IpcErrorCode";
 export type { InitPreview } from "./bindings/InitPreview";
 export type { PublishPreview } from "./bindings/PublishPreview";
 export type { LauncherSettings } from "./bindings/LauncherSettings";
+export type { AppearanceBackground } from "./bindings/AppearanceBackground";
+export type { BackgroundSource } from "./bindings/BackgroundSource";
 export type { ManifestKind } from "./bindings/ManifestKind";
 export type { ProviderAccountSummary } from "./bindings/ProviderAccountSummary";
 export type { ProviderKind } from "./bindings/ProviderKind";
@@ -507,6 +511,42 @@ export async function pickFolder(): Promise<string | null> {
       directory: true,
       multiple: false,
       title: "Select Project Root Folder",
+    });
+    return typeof selected === "string" ? selected : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The device-wide backdrop choice, resolved against what is actually on disk. */
+export function getAppearanceBackground(): Promise<AppearanceBackground> {
+  return invokeTyped<AppearanceBackground>("get_appearance_background");
+}
+
+/** Persists the source, and the picture path when one is given (empty string = use the shipped
+ * default, omitted = keep whatever was stored). */
+export function saveAppearanceBackground(
+  source: BackgroundSource,
+  imagePath?: string | null,
+): Promise<AppearanceBackground> {
+  return invokeTyped<AppearanceBackground>("save_appearance_background", {
+    source,
+    imagePath: imagePath ?? null,
+  });
+}
+
+/** The chosen picture as a data URL, or null when there is nothing to paint. */
+export function getBackgroundImage(): Promise<string | null> {
+  return invokeTyped<string | null>("get_background_image");
+}
+
+export async function pickImageFile(): Promise<string | null> {
+  try {
+    const selected = await open({
+      directory: false,
+      multiple: false,
+      title: "Choose a background image",
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] }],
     });
     return typeof selected === "string" ? selected : null;
   } catch {

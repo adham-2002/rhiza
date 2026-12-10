@@ -1,4 +1,6 @@
 #[cfg(feature = "writes")]
+pub mod appearance;
+#[cfg(feature = "writes")]
 pub mod batch;
 #[cfg(feature = "writes")]
 pub mod clone;
@@ -18,6 +20,8 @@ pub mod search;
 #[cfg(feature = "writes")]
 pub mod writes;
 
+#[cfg(feature = "writes")]
+pub use appearance::BackgroundImageData;
 #[cfg(feature = "writes")]
 pub use dashboard::LocalInventoryService;
 pub use discovery::{

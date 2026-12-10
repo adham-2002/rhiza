@@ -73,6 +73,9 @@ pub fn run() {
             commands::dashboard::open_search_result,
             commands::dashboard::search_code,
             commands::dashboard::search_stream,
+            commands::appearance::get_appearance_background,
+            commands::appearance::save_appearance_background,
+            commands::appearance::get_background_image,
             commands::dashboard::get_launcher_settings,
             commands::dashboard::save_launcher_settings,
             commands::window::set_window_backdrop

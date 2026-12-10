@@ -1,3 +1,4 @@
+pub mod appearance;
 pub mod batch;
 pub mod commit_review;
 pub mod dashboard;
@@ -15,6 +16,7 @@ pub mod report;
 pub mod search;
 pub mod status;
 
+pub use appearance::{AppearanceBackground, BackgroundSource};
 pub use batch::BatchProgress;
 pub use batch::BulkMetadataPatch;
 pub use batch::{
@@ -125,6 +127,8 @@ mod ts_binding_tests {
         assert_binding_matches::<SearchMatch>("SearchMatch.ts");
         assert_binding_matches::<SearchResults>("SearchResults.ts");
         assert_binding_matches::<LauncherSettings>("LauncherSettings.ts");
+        assert_binding_matches::<BackgroundSource>("BackgroundSource.ts");
+        assert_binding_matches::<AppearanceBackground>("AppearanceBackground.ts");
         assert_binding_matches::<InitPreview>("InitPreview.ts");
         assert_binding_matches::<PublishPreview>("PublishPreview.ts");
         assert_binding_matches::<PushPreview>("PushPreview.ts");

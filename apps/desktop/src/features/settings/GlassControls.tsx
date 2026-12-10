@@ -10,11 +10,13 @@ import {
 export interface GlassControlsProps {
   /** Material the desktop runtime reported it can apply. */
   backdrop: "acrylic" | "mica" | "none";
+  /** Which backdrop is painted: the app's own picture, or the Windows material. */
+  source?: "image" | "desktop";
   onChange?: (settings: GlassSettings) => void;
 }
 
 /** Two plain sliders over the OS backdrop: how much tint, and how much extra frost. */
-export function GlassControls({ backdrop, onChange }: GlassControlsProps) {
+export function GlassControls({ backdrop, source = "desktop", onChange }: GlassControlsProps) {
   const [settings, setSettings] = useState<GlassSettings>(() => loadGlass());
 
   useEffect(() => {
@@ -30,9 +32,11 @@ export function GlassControls({ backdrop, onChange }: GlassControlsProps) {
   return (
     <div className="space-y-3" data-testid="glass-controls">
       <p className="sg-text-muted text-xs">
-        {backdrop === "none"
-          ? "This window cannot take an OS backdrop here, so the Clear theme paints its own translucent tint."
-          : `Windows draws the blurred backdrop behind the window (${backdrop}). These sliders change how much tint and extra frost the app lays on top of it.`}
+        {source === "image"
+          ? "Frost blurs the picture behind the window; Tint lays the theme colour over it."
+          : backdrop === "none"
+            ? "This window cannot take an OS backdrop here, so the Clear theme paints its own translucent tint."
+            : `Windows draws the blurred backdrop behind the window (${backdrop}). These sliders change how much tint and extra frost the app lays on top of it.`}
       </p>
       <label className="block">
         <span className="sg-text-strong flex items-center justify-between text-xs font-medium">
