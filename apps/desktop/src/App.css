@@ -151,11 +151,9 @@ body,
   filter: blur(var(--sg-glass-frost, 4px));
 }
 
-[data-backdrop="on"] .sg-card,
-[data-backdrop="on"] .sg-pill,
-[data-backdrop="on"] .sg-input {
-  backdrop-filter: blur(var(--sg-glass-frost, 4px));
-}
+/* No per-card backdrop filter: the picture behind the window is already blurred by
+   .sg-backdrop-image, and a second backdrop-filter on each card samples the shell instead of
+   the picture, which turned every card into a flat grey panel. */
 
 [data-theme-upper="true"] .sg-badge {
   text-transform: uppercase;
