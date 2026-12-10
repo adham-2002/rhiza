@@ -242,14 +242,29 @@ pub fn pull_fast_forward(
     inventory.pull_fast_forward(&item_id, &scheduler, &cancel)
 }
 
+/// Plan 14.3: what a push would send, reviewed before anything leaves the machine.
+#[tauri::command]
+pub fn preview_push(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    review_store: State<'_, Arc<ReviewStore>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
+    item_id: String,
+) -> Result<spidergit_domain::PushPreview, IpcError> {
+    let cancel = scheduler.register_job_token(&item_id);
+    inventory.preview_push(&item_id, &review_store, &cancel)
+}
+
+/// Pushes exactly what a prior `preview_push` showed, consuming that single-use review.
 #[tauri::command]
 pub fn push_current_branch(
     inventory: State<'_, Arc<LocalInventoryService>>,
+    review_store: State<'_, Arc<ReviewStore>>,
     scheduler: State<'_, Arc<OperationScheduler>>,
     item_id: String,
+    review_id: String,
 ) -> Result<DashboardSnapshot, IpcError> {
     let cancel = scheduler.register_job_token(&item_id);
-    inventory.push_current_branch(&item_id, &scheduler, &cancel)
+    inventory.push_current_branch_reviewed(&item_id, &review_id, &review_store, &scheduler, &cancel)
 }
 
 #[tauri::command]

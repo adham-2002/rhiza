@@ -1063,6 +1063,43 @@ impl LocalInventoryService {
     /// of relying on a bare `git push` to figure all of that out implicitly. Never forces.
     /// Verifies the remote ref actually moved to the pushed OID before trusting success, and
     /// only sets upstream tracking (when there wasn't one already) after that verification.
+    /// The reviewed half of push: verifies the single-use approval a prior `preview_push` issued
+    /// against the current HEAD, remote and remote branch, then pushes exactly that. A push whose
+    /// preview is missing, expired, already used, or was made from different state fails with
+    /// `StaleReview` instead of sending commits nobody was shown.
+    pub fn push_current_branch_reviewed(
+        &self,
+        item_id: &str,
+        review_id: &str,
+        review_store: &ReviewStore,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let registry = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            build_target_registry(&catalog)?
+        };
+        let checkout_dir = registry
+            .verify_for_execution(item_id)
+            .map_err(|e| IpcError::new(IpcErrorCode::Denied, e.to_string(), false))?;
+        let git_bin = resolve_trusted_git(&checkout_dir, None).map_err(|e| e.to_ipc_error())?;
+        let cfg = RunConfig {
+            timeout: Duration::from_secs(60),
+            ..RunConfig::default()
+        };
+        let target = resolve_push_target(&git_bin, &checkout_dir, &cfg, cancel)?;
+        review_store.consume_push_and_verify(
+            review_id,
+            &PushReviewFingerprint {
+                target_id: item_id.to_string(),
+                source_oid: target.source_oid.clone(),
+                remote: target.remote.clone(),
+                remote_branch: target.remote_branch.clone(),
+            },
+        )?;
+        self.push_current_branch(item_id, scheduler, cancel)
+    }
+
     pub fn push_current_branch(
         &self,
         item_id: &str,

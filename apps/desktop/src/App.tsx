@@ -77,6 +77,7 @@ import {
   previewCommit,
   publishRepository,
   pullFastForward,
+  previewPush,
   pushCurrentBranch,
   refreshAllCheckouts,
   registerAndScanRoot,
@@ -105,6 +106,8 @@ import { ClonePickerModal } from "./features/clone/ClonePickerModal.tsx";
 import { PublishFormModal } from "./features/publish/PublishFormModal.tsx";
 import { BatchActionBar } from "./features/batch/BatchActionBar.tsx";
 import { CommitReviewPanel } from "./features/commit/CommitReviewPanel.tsx";
+import { PushReviewPanel } from "./features/push/PushReviewPanel.tsx";
+import type { PushPreview } from "./lib/ipc.ts";
 import "./App.css";
 
 export interface AppProps {
@@ -337,7 +340,7 @@ function AppContent({
     queryFn: snapshotLoader,
   });
   const mutation = useMutation({
-    mutationFn: (fn: () => Promise<DashboardSnapshot>) => fn(),
+    mutationFn: (fn: () => Promise<unknown>) => fn(),
   });
   const [health, setHealth] = useState<HealthState>({ kind: "loading" });
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -388,6 +391,17 @@ function AppContent({
     commitReview.paths.every((p) => selectedPaths.includes(p))
       ? commitReview
       : null;
+  // Plan 14.3: a push shows what it would send first. The panel holds the single-use review id
+  // the backend issued, and only Confirm spends it.
+  const [pushReview, setPushReview] = useState<(PushPreview & { itemId: string }) | null>(null);
+  const startPushPreview = (itemId: string): Promise<void> => {
+    setActionError(null);
+    setBusyAction("Preparing push review\u2026");
+    return previewPush(itemId)
+      .then((preview) => setPushReview({ itemId, ...preview }))
+      .catch((err: unknown) => setActionError(normalizeIpcError(err)))
+      .finally(() => setBusyAction(null));
+  };
   const [noteDraft, setNoteDraft] = useState("");
 
   const {
@@ -695,11 +709,7 @@ function AppContent({
     selectItem(row.id);
   };
 
-  async function runMutation(
-    label: string,
-    fn: () => Promise<DashboardSnapshot>,
-    successNotice?: string,
-  ) {
+  async function runMutation(label: string, fn: () => Promise<unknown>, successNotice?: string) {
     setBusyAction(label);
     setActionError(null);
     setActionNotice(null);
@@ -2256,7 +2266,7 @@ function AppContent({
                                     e.stopPropagation();
                                     void runMutation(
                                       "Pushing…",
-                                      () => pushCurrentBranch(row.id),
+                                      () => startPushPreview(row.id),
                                       `Pushed ${row.name}.`,
                                     );
                                   }}
@@ -2844,7 +2854,7 @@ function AppContent({
                     onClick={() => {
                       void runMutation(
                         "Pushing…",
-                        () => pushCurrentBranch(selectedRow.id),
+                        () => startPushPreview(selectedRow.id),
                         "Branch pushed.",
                       );
                     }}
@@ -3168,6 +3178,31 @@ function AppContent({
           onPublish={handlePublish}
           onClose={() => setPublishModalOpen(false)}
           onGoToProviders={() => setActiveNav("providers")}
+        />
+      )}
+
+      {pushReview !== null && (
+        <PushReviewPanel
+          remote={pushReview.remote}
+          remoteBranch={pushReview.remoteBranch}
+          localBranch={pushReview.localBranch}
+          sourceOid={pushReview.sourceOid}
+          commits={pushReview.commits}
+          truncated={pushReview.commitsTruncated}
+          setsUpstream={pushReview.setsUpstream}
+          busy={busyAction !== null}
+          onConfirm={() => {
+            const review = pushReview;
+            void runMutation(
+              "Pushing\u2026",
+              () => pushCurrentBranch(review.itemId, review.reviewId),
+              "Branch pushed.",
+            ).then(() => {
+              setPushReview(null);
+              void loadSnapshot();
+            });
+          }}
+          onCancel={() => setPushReview(null)}
         />
       )}
 

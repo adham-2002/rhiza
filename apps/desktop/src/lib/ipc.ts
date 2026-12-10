@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { BatchExecutionReport } from "./bindings/BatchExecutionReport";
 import type { BatchProgress } from "./bindings/BatchProgress";
+import type { PushPreview } from "./bindings/PushPreview";
 import type { BulkOperationKind } from "./bindings/BulkOperationKind";
 import type { BulkPreviewRow } from "./bindings/BulkPreviewRow";
 import type { CheckoutDetail } from "./bindings/CheckoutDetail";
@@ -19,6 +20,7 @@ import type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
 
 export type { BatchExecutionReport } from "./bindings/BatchExecutionReport";
 export type { BatchProgress } from "./bindings/BatchProgress";
+export type { PushPreview } from "./bindings/PushPreview";
 export type { BatchItemResult } from "./bindings/BatchItemResult";
 export type { BulkOperationKind } from "./bindings/BulkOperationKind";
 export type { BulkPreviewRow } from "./bindings/BulkPreviewRow";
@@ -382,8 +384,16 @@ export function pullFastForward(itemId: string): Promise<DashboardSnapshot> {
   return invokeTyped<DashboardSnapshot>("pull_fast_forward", { itemId });
 }
 
-export function pushCurrentBranch(itemId: string): Promise<DashboardSnapshot> {
-  return invokeTyped<DashboardSnapshot>("push_current_branch", { itemId });
+/** What a push would send. Nothing leaves the machine until `pushCurrentBranch` presents the
+ * review id this returns. */
+export function previewPush(itemId: string): Promise<PushPreview> {
+  return invokeTyped<PushPreview>("preview_push", { itemId });
+}
+
+/** Pushes exactly what a prior `previewPush` showed. Fails with a `staleReview` error if HEAD or
+ * the remote moved since that review. */
+export function pushCurrentBranch(itemId: string, reviewId: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("push_current_branch", { itemId, reviewId });
 }
 
 export function getCheckoutDetail(itemId: string): Promise<CheckoutDetail> {

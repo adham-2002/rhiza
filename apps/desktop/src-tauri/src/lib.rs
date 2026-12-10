@@ -65,6 +65,7 @@ pub fn run() {
             commands::dashboard::preview_commit,
             commands::dashboard::confirm_commit,
             commands::dashboard::pull_fast_forward,
+            commands::dashboard::preview_push,
             commands::dashboard::push_current_branch,
             commands::dashboard::get_checkout_detail,
             commands::dashboard::get_weekly_activity_report,
