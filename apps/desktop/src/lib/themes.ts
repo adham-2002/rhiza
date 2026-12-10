@@ -1242,13 +1242,13 @@ export const THEMES: ThemeDefinition[] = [
     description:
       "Transparent: the Windows 11 acrylic backdrop shows the desktop through the window, with a frost and tint you control in Settings.",
     tokens: {
-      canvas: "rgba(12, 14, 18, 0.35)",
+      canvas: "rgba(12, 14, 18, 0.08)",
       tint: "#0c0e12",
-      chrome: "rgba(16, 19, 24, 0.55)",
-      card: "rgba(255, 255, 255, 0.06)",
+      chrome: "rgba(16, 19, 24, 0.12)",
+      card: "rgba(255, 255, 255, 0.03)",
       table: "rgba(255, 255, 255, 0.04)",
       input: "rgba(255, 255, 255, 0.08)",
-      group: "rgba(255, 255, 255, 0.03)",
+      group: "rgba(255, 255, 255, 0.02)",
       hover: "rgba(255, 255, 255, 0.1)",
       navActive: "rgba(255, 255, 255, 0.12)",
       selected: "rgba(37, 184, 154, 0.18)",

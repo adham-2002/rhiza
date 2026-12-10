@@ -1,5 +1,8 @@
-// The Clear theme sits on a Windows 11 acrylic backdrop. Windows owns the base blur; these two
-// controls adjust what the app paints on top of it: how much tint, and how much extra frost.
+// The Clear theme sits on a Windows 11 acrylic backdrop, or on the picture the user chose. These
+// two controls adjust what the app paints on top of it: how much tint, and how much extra frost.
+//
+// The defaults are the ones the approved mock shows: Tint at None, Frost at 4px. Both sliders stay
+// movable, so anyone who wants a sharper picture or a heavier wash can have it.
 
 export interface GlassSettings {
   /** 0-100: opacity of the theme's tint over the OS backdrop. */
@@ -8,8 +11,8 @@ export interface GlassSettings {
   frost: number;
 }
 
-export const GLASS_STORAGE_KEY = "spidergit-glass";
-export const DEFAULT_GLASS: GlassSettings = { tint: 35, frost: 12 };
+export const GLASS_STORAGE_KEY = "spidergit-glass-v2";
+export const DEFAULT_GLASS: GlassSettings = { tint: 0, frost: 4 };
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;

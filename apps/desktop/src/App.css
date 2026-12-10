@@ -135,7 +135,7 @@ body,
   pointer-events: none;
   background-color: color-mix(
     in srgb,
-    var(--sg-tint) calc(var(--sg-glass-tint, 0.35) * 100%),
+    var(--sg-tint) calc(var(--sg-glass-tint, 0) * 100%),
     transparent
   );
 }
@@ -143,17 +143,17 @@ body,
 .sg-backdrop-image {
   position: absolute;
   /* Oversized so the blur has no soft transparent edge to show at the window border. */
-  inset: -6%;
+  inset: -18%;
   background-position: center;
   background-repeat: no-repeat;
   background-size: cover;
-  filter: blur(var(--sg-glass-frost, 12px));
+  filter: blur(var(--sg-glass-frost, 4px));
 }
 
 [data-backdrop="on"] .sg-card,
 [data-backdrop="on"] .sg-pill,
 [data-backdrop="on"] .sg-input {
-  backdrop-filter: blur(var(--sg-glass-frost, 12px));
+  backdrop-filter: blur(var(--sg-glass-frost, 4px));
 }
 
 [data-theme-upper="true"] .sg-badge {
