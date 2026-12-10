@@ -133,6 +133,14 @@ body,
   inset: 0;
   z-index: 0;
   pointer-events: none;
+}
+
+/* The tint sits above the picture, not behind it: as a background on .sg-backdrop it was hidden
+   by the image child, so the Tint slider moved nothing. */
+.sg-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
   background-color: color-mix(
     in srgb,
     var(--sg-tint) calc(var(--sg-glass-tint, 0) * 100%),

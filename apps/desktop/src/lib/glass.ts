@@ -13,7 +13,7 @@ export interface GlassSettings {
 }
 
 export const GLASS_STORAGE_KEY = "spidergit-glass-v3";
-export const DEFAULT_GLASS: GlassSettings = { tint: 65, frost: 4 };
+export const DEFAULT_GLASS: GlassSettings = { tint: 0, frost: 4 };
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
