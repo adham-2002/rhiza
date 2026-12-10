@@ -309,9 +309,12 @@ export function GithubPublicPanel({ roots }: { roots: RootSummary[] }) {
                         aria-label={`Select ${repo.fullPath}`}
                         checked={Boolean(selected[repo.externalId])}
                         onChange={(e) => {
+                          // Read the box before the state update runs: React clears currentTarget
+                          // by the time the updater executes, which crashed the whole panel.
+                          const isChecked = e.currentTarget.checked;
                           setSelected((prev) => ({
                             ...prev,
-                            [repo.externalId]: e.currentTarget.checked,
+                            [repo.externalId]: isChecked,
                           }));
                           setReview(null);
                           setRuns({});
