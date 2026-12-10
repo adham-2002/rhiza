@@ -78,6 +78,16 @@ export function GithubPublicPanel({ roots }: { roots: RootSummary[] }) {
   }, [repos, query, visibility]);
 
   const selectedIds = useMemo(() => Object.keys(selected).filter((id) => selected[id]), [selected]);
+
+  /** Selected repos the current search or visibility filter is hiding. They stay in the review. */
+  const hiddenSelected = useMemo(
+    () =>
+      repos.filter(
+        (repo) =>
+          selected[repo.externalId] && !visible.some((row) => row.externalId === repo.externalId),
+      ),
+    [repos, selected, visible],
+  );
   const allVisibleSelected =
     visible.length > 0 && visible.every((repo) => selected[repo.externalId]);
 
@@ -406,6 +416,15 @@ export function GithubPublicPanel({ roots }: { roots: RootSummary[] }) {
                 {review.cloneCount} will clone, {review.skipCount} will be skipped. Nothing has been
                 written yet.
               </p>
+              {hiddenSelected.length > 0 ? (
+                <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                  {hiddenSelected.length === 1
+                    ? "1 selected repository is"
+                    : hiddenSelected.length + " selected repositories are"}{" "}
+                  hidden by the current filter: {hiddenSelected.map((repo) => repo.name).join(", ")}
+                  . They are still listed below and will be cloned if the review says so.
+                </p>
+              ) : null}
               <ul className="mt-2 divide-y divide-[var(--sg-border)]">
                 {review.rows.map((row) => {
                   const run = runs[row.externalId];
