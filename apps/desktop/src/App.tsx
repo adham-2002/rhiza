@@ -115,6 +115,7 @@ import { ActivityView } from "./features/activity/ActivityView.tsx";
 import { SearchView } from "./features/search/SearchView.tsx";
 import { QuickSwitcher } from "./features/switcher/QuickSwitcher.tsx";
 import { ClonePickerModal } from "./features/clone/ClonePickerModal.tsx";
+import { GithubPublicPanel } from "./features/providers/GithubPublicPanel";
 import { BackgroundControls } from "./features/settings/BackgroundControls.tsx";
 import { BackgroundLayer } from "./features/shell/BackgroundLayer.tsx";
 import { PublishFormModal } from "./features/publish/PublishFormModal.tsx";
@@ -1565,6 +1566,8 @@ function AppContent({
                     </ul>
                   )}
                 </section>
+
+                <GithubPublicPanel />
               </div>
             ) : activeNav === "mcp" ? (
               <div className="mx-auto max-w-3xl space-y-4">

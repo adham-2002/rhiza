@@ -7,6 +7,8 @@ pub mod clone;
 #[cfg(feature = "writes")]
 pub mod dashboard;
 pub mod discovery;
+#[cfg(feature = "writes")]
+pub mod github_public;
 pub mod health;
 #[cfg(feature = "writes")]
 pub mod launcher;

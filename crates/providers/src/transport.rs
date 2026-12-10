@@ -88,3 +88,86 @@ impl HttpTransport for ReqwestTransport {
         })
     }
 }
+
+/// Fetches an image over HTTPS from a host this app is willing to load pictures from, and returns
+/// its bytes with a media type read from the magic bytes.
+///
+/// The host allowlist keeps this from becoming a general-purpose fetcher that a provider response
+/// could point anywhere, and the size cap keeps a hostile or broken host from filling memory.
+pub fn fetch_public_image(
+    raw_url: &str,
+    max_bytes: usize,
+) -> Result<(String, Vec<u8>), ProviderError> {
+    let parsed = url::Url::parse(raw_url)
+        .map_err(|_| ProviderError::InvalidHost("Malformed image URL.".to_string()))?;
+    if parsed.scheme() != "https" {
+        return Err(ProviderError::InvalidHost(
+            "Image URL must use HTTPS.".to_string(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| ProviderError::InvalidHost("Missing host in image URL.".to_string()))?
+        .to_ascii_lowercase();
+    let allowed = host == "avatars.githubusercontent.com"
+        || host == "secure.gravatar.com"
+        || host.ends_with(".githubusercontent.com");
+    if !allowed {
+        return Err(ProviderError::InvalidHost(
+            "Image host is not on the allowlist.".to_string(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ProviderError::InvalidHost(
+            "Embedded credentials in image URL are rejected.".to_string(),
+        ));
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(10))
+        .user_agent("SpiderGit/0.1")
+        .build()
+        .map_err(|e| ProviderError::Transient(format!("Failed to build HTTP client: {e}")))?;
+    let response = client
+        .get(parsed)
+        .send()
+        .map_err(|e| ProviderError::Transient(format!("Image request failed: {e}")))?;
+    if !response.status().is_success() {
+        return Err(ProviderError::Transient(format!(
+            "Image host returned HTTP {}.",
+            response.status().as_u16()
+        )));
+    }
+    if response
+        .content_length()
+        .is_some_and(|len| len as usize > max_bytes)
+    {
+        return Err(ProviderError::Transient(
+            "Image is larger than the size limit.".to_string(),
+        ));
+    }
+    let bytes = response
+        .bytes()
+        .map_err(|e| ProviderError::Transient(format!("Could not read image bytes: {e}")))?
+        .to_vec();
+    if bytes.len() > max_bytes {
+        return Err(ProviderError::Transient(
+            "Image is larger than the size limit.".to_string(),
+        ));
+    }
+    let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        return Err(ProviderError::Transient(
+            "Image host returned an unsupported image type.".to_string(),
+        ));
+    };
+    Ok((mime.to_string(), bytes))
+}

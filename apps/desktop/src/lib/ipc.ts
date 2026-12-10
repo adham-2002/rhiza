@@ -553,3 +553,45 @@ export async function pickImageFile(): Promise<string | null> {
     return null;
   }
 }
+
+/// A GitHub account resolved by username, with no token involved.
+export interface GithubPublicAccount {
+  login: string;
+  displayName: string;
+  avatarUrl: string | null;
+}
+
+/// One public repository row.
+export interface GithubPublicRepo {
+  externalId: string;
+  fullPath: string;
+  name: string;
+  owner: string;
+  visibility: string;
+  sizeKb: number;
+  updatedAt: string | null;
+  defaultBranch: string | null;
+  webUrl: string;
+  httpsCloneUrl: string;
+}
+
+export interface GithubPublicRepoPage {
+  repos: GithubPublicRepo[];
+  nextCursor: string | null;
+  complete: boolean;
+}
+
+export function probeGithubPublic(username: string): Promise<GithubPublicAccount> {
+  return invokeTyped<GithubPublicAccount>("probe_github_public", { username });
+}
+
+export function listGithubPublicRepos(
+  username: string,
+  cursor: string | null,
+): Promise<GithubPublicRepoPage> {
+  return invokeTyped<GithubPublicRepoPage>("list_github_public_repos", { username, cursor });
+}
+
+export function getGithubPublicAvatar(username: string): Promise<string | null> {
+  return invokeTyped<string | null>("get_github_public_avatar", { username });
+}
