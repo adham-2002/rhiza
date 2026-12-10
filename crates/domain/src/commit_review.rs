@@ -9,4 +9,11 @@ use serde::{Deserialize, Serialize};
 pub struct CommitPreview {
     pub review_id: String,
     pub staged_paths: Vec<String>,
+    /// The change set this commit would record for those paths, as unified diff text: tracked
+    /// changes straight from Git, and files Git has never seen rendered as new-file hunks. It is
+    /// computed from exactly the state the review id is bound to, so a stale review can never
+    /// show a diff that differs from what `confirm_commit` would write.
+    pub diff: String,
+    /// True when the diff was cut at the preview cap rather than shown in full.
+    pub diff_truncated: bool,
 }

@@ -5,4 +5,15 @@
  * exact HEAD, index tree, and message reviewed. Must be presented to a confirm step before
  * anything is actually staged or committed.
  */
-export type CommitPreview = { reviewId: string, stagedPaths: Array<string>, };
+export type CommitPreview = { reviewId: string, stagedPaths: Array<string>, 
+/**
+ * The change set this commit would record for those paths, as unified diff text: tracked
+ * changes straight from Git, and files Git has never seen rendered as new-file hunks. It is
+ * computed from exactly the state the review id is bound to, so a stale review can never
+ * show a diff that differs from what `confirm_commit` would write.
+ */
+diff: string, 
+/**
+ * True when the diff was cut at the preview cap rather than shown in full.
+ */
+diffTruncated: boolean, };

@@ -654,11 +654,24 @@ impl LocalInventoryService {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         );
+        // Computed from the same working tree and index the fingerprint just bound, before the
+        // review is issued: a review that can be confirmed can never be showing a different diff.
+        let (diff, diff_truncated) = build_commit_preview_diff(
+            &git_bin,
+            &checkout_dir,
+            paths,
+            &status.entries,
+            &cfg,
+            cancel,
+        )?;
+
         review_store.issue(review_id.clone(), fingerprint, Duration::from_secs(300));
 
         Ok(CommitPreview {
             review_id,
             staged_paths: paths.to_vec(),
+            diff,
+            diff_truncated,
         })
     }
 
@@ -2802,6 +2815,84 @@ fn inspect_project_metadata(dir: &Path, last_commit_epoch: Option<i64>) -> Proje
     meta
 }
 
+/// How much unified-diff text a commit preview carries. A selection can be enormous; the review
+/// only has to be enough to recognise what is about to be committed, so it is bounded and says so.
+const COMMIT_PREVIEW_DIFF_CAP: usize = 200_000;
+
+/// Renders one file Git has never seen as a new-file hunk. `git diff HEAD` cannot show a path that
+/// is not in HEAD at all, so without this a first commit would preview as empty.
+fn append_new_file_diff(text: &mut String, dir: &std::path::Path, path: &str) {
+    let bytes = std::fs::read(dir.join(path)).unwrap_or_default();
+    if bytes.iter().take(8_000).any(|b| *b == 0) {
+        text.push_str(&format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\nBinary files /dev/null and b/{path} differ\n"
+        ));
+        return;
+    }
+    let content = String::from_utf8_lossy(&bytes);
+    text.push_str(&format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
+    ));
+    if content.is_empty() {
+        return;
+    }
+    let line_count = content.lines().count();
+    text.push_str(&format!("@@ -0,0 +1,{line_count} @@\n"));
+    for line in content.lines() {
+        text.push('+');
+        text.push_str(line);
+        text.push('\n');
+    }
+}
+
+/// The diff a commit of `paths` would record: `git diff HEAD --` for everything Git already
+/// tracks, plus a synthesized new-file hunk for each untracked path in the selection. Read-only;
+/// it changes neither the index nor the working tree.
+fn build_commit_preview_diff(
+    git_bin: &std::path::Path,
+    dir: &std::path::Path,
+    paths: &[String],
+    entries: &[spidergit_domain::StatusFileEntry],
+    cfg: &RunConfig,
+    cancel: &CancelToken,
+) -> Result<(String, bool), IpcError> {
+    let mut args: Vec<String> = vec![
+        "-c".to_string(),
+        "core.quotepath=false".to_string(),
+        "diff".to_string(),
+        "HEAD".to_string(),
+        "--".to_string(),
+    ];
+    args.extend(paths.iter().cloned());
+    let out =
+        run_process_bounded(git_bin, &args, dir, cfg, cancel).map_err(|e| e.to_ipc_error())?;
+    if out.exit_code != Some(0) {
+        return Err(IpcError::new(
+            IpcErrorCode::Internal,
+            "Could not read the diff for this selection; nothing was committed.",
+            true,
+        ));
+    }
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut truncated = out.stdout_truncated;
+
+    for entry in entries.iter().filter(|e| e.untracked) {
+        if paths.iter().any(|p| p == &entry.path) {
+            append_new_file_diff(&mut text, dir, &entry.path);
+        }
+    }
+
+    if text.len() > COMMIT_PREVIEW_DIFF_CAP {
+        let mut cut = COMMIT_PREVIEW_DIFF_CAP;
+        while cut > 0 && !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        truncated = true;
+    }
+    Ok((text, truncated))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3506,6 +3597,51 @@ mod tests {
             .output()
             .expect("git log");
         assert!(String::from_utf8_lossy(&log.stdout).contains("add new file"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Plan 14's diff-preview UI needs the change set itself, not just the file list: the review
+    /// must show what would be committed, including a file Git has never seen.
+    #[test]
+    fn preview_commit_carries_the_diff_it_would_commit() {
+        let root = temp_dir("commit-diff");
+        let (service, item_id) = setup_single_checkout_service(&root);
+        std::fs::write(root.join("hello.txt"), "hi\nthere\n").expect("edit tracked file");
+        std::fs::write(root.join("fresh.txt"), "brand new\n").expect("write new file");
+
+        let review_store = ReviewStore::default();
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+        let preview = service
+            .preview_commit(
+                &item_id,
+                &["hello.txt".to_string(), "fresh.txt".to_string()],
+                "add fresh",
+                &review_store,
+                &scheduler,
+                &cancel,
+            )
+            .expect("preview");
+
+        assert!(
+            !preview.diff_truncated,
+            "a two-file diff is well under the cap"
+        );
+        assert!(
+            preview.diff.contains("+there"),
+            "the tracked edit must appear as an added line: {}",
+            preview.diff
+        );
+        assert!(
+            preview.diff.contains("new file mode"),
+            "a never-committed file must preview as a new file: {}",
+            preview.diff
+        );
+        assert!(
+            preview.diff.contains("+brand new"),
+            "the new file's content must be in the preview"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -44,7 +44,6 @@ import {
   Rows3,
   Save,
   Search,
-  Send,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -105,6 +104,7 @@ import { QuickSwitcher } from "./features/switcher/QuickSwitcher.tsx";
 import { ClonePickerModal } from "./features/clone/ClonePickerModal.tsx";
 import { PublishFormModal } from "./features/publish/PublishFormModal.tsx";
 import { BatchActionBar } from "./features/batch/BatchActionBar.tsx";
+import { CommitReviewPanel } from "./features/commit/CommitReviewPanel.tsx";
 import "./App.css";
 
 export interface AppProps {
@@ -372,6 +372,22 @@ function AppContent({
   // Inspector commit & notes state
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [commitMsg, setCommitMsg] = useState("");
+  const [commitReview, setCommitReview] = useState<{
+    reviewId: string;
+    paths: string[];
+    msg: string;
+    diff: string;
+    truncated: boolean;
+  } | null>(null);
+  // A review only speaks for the message and selection it was made from: change either and the
+  // panel disappears rather than showing a diff that no longer matches what would be committed.
+  const currentCommitReview =
+    commitReview !== null &&
+    commitReview.msg === commitMsg.trim() &&
+    commitReview.paths.length === selectedPaths.length &&
+    commitReview.paths.every((p) => selectedPaths.includes(p))
+      ? commitReview
+      : null;
   const [noteDraft, setNoteDraft] = useState("");
 
   const {
@@ -2953,18 +2969,20 @@ function AppContent({
                           if (!commitMsg.trim()) return;
                           const msg = commitMsg.trim();
                           const paths = [...selectedPaths];
-                          void runMutation(
-                            "Committing…",
-                            () =>
-                              previewCommit(selectedRow.id, paths, msg).then((preview) =>
-                                confirmCommit(selectedRow.id, preview.reviewId, paths, msg),
-                              ),
-                            "Committed changes (secret review passed).",
-                          ).then(() => {
-                            setCommitMsg("");
-                            setSelectedPaths([]);
-                            void loadSnapshot();
-                          });
+                          setBusyAction("Preparing review…");
+                          setActionError(null);
+                          previewCommit(selectedRow.id, paths, msg)
+                            .then((preview) =>
+                              setCommitReview({
+                                reviewId: preview.reviewId,
+                                paths,
+                                msg,
+                                diff: preview.diff,
+                                truncated: preview.diffTruncated,
+                              }),
+                            )
+                            .catch((err: unknown) => setActionError(normalizeIpcError(err)))
+                            .finally(() => setBusyAction(null));
                         }}
                         className="space-y-2 border-t sg-border pt-3"
                       >
@@ -2975,13 +2993,39 @@ function AppContent({
                           placeholder="Commit message (selected files are secret-scanned before commit)"
                           className="w-full rounded-md border sg-border-strong sg-canvas p-2 text-xs sg-text-strong placeholder-zinc-500 focus:border-[#25b89a] focus:outline-none"
                         />
+                        {currentCommitReview !== null && (
+                          <CommitReviewPanel
+                            paths={currentCommitReview.paths}
+                            diff={currentCommitReview.diff}
+                            truncated={currentCommitReview.truncated}
+                            busy={busyAction !== null}
+                            onConfirm={() => {
+                              const review = currentCommitReview;
+                              void runMutation(
+                                "Committing…",
+                                () =>
+                                  confirmCommit(
+                                    selectedRow.id,
+                                    review.reviewId,
+                                    review.paths,
+                                    review.msg,
+                                  ),
+                                "Committed changes (secret review passed).",
+                              ).then(() => {
+                                setCommitMsg("");
+                                setSelectedPaths([]);
+                                setCommitReview(null);
+                                void loadSnapshot();
+                              });
+                            }}
+                          />
+                        )}
                         <button
                           type="submit"
                           disabled={busyAction !== null || !commitMsg.trim()}
-                          className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md sg-btn-primary px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                          className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border sg-border-strong px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
                         >
-                          <Send className="h-3.5 w-3.5" />
-                          Stage ({selectedPaths.length}) &amp; Commit
+                          Review ({selectedPaths.length}) before commit
                         </button>
                       </form>
                     </>
