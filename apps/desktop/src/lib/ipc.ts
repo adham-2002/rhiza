@@ -370,23 +370,36 @@ export function openInLauncher(itemId: string, launcher: LocalLauncher): Promise
   return invokeTyped<void>("open_in_launcher", { itemId, launcher });
 }
 
+/** Opens one search result at its file and line with the configured open-at-line template. The
+ * relative path is validated in the backend to stay inside its checkout before anything runs. */
+export function openSearchResult(
+  checkoutId: string,
+  path: string,
+  lineNumber: number,
+): Promise<void> {
+  return invokeTyped<void>("open_search_result", { itemId: checkoutId, path, lineNumber });
+}
+
 /** Reads the currently configured (or default, if never customized) IDE/terminal/explorer
  * launcher command templates — e.g. `code.cmd {path}` or `cursor --new-window {path}`. */
 export function getLauncherSettings(): Promise<LauncherSettings> {
   return invokeTyped<LauncherSettings>("get_launcher_settings");
 }
 
-/** Validates and persists all three launcher command templates. The whole update is rejected if
- * any one template is empty, unparsable, or missing the required `{path}` placeholder. */
+/** Validates and persists all four launcher command templates. The whole update is rejected if
+ * any one template is empty, unparsable, missing the required `{path}` placeholder, or — for the
+ * open-at-line template — missing `{file}` or `{line}`. */
 export function saveLauncherSettings(
   ideTemplate: string,
   terminalTemplate: string,
   explorerTemplate: string,
+  ideGotoTemplate: string,
 ): Promise<LauncherSettings> {
   return invokeTyped<LauncherSettings>("save_launcher_settings", {
     ideTemplate,
     terminalTemplate,
     explorerTemplate,
+    ideGotoTemplate,
   });
 }
 

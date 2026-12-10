@@ -5,6 +5,9 @@ use std::path::Path;
 pub const DEFAULT_IDE_TEMPLATE: &str = "code.cmd {path}";
 pub const DEFAULT_TERMINAL_TEMPLATE: &str = "wt.exe -d {path}";
 pub const DEFAULT_EXPLORER_TEMPLATE: &str = "explorer.exe {path}";
+/// Opens one file at one line. Separate from `DEFAULT_IDE_TEMPLATE` because the "goto" form is
+/// editor-specific and cannot share the folder template without breaking "open this project".
+pub const DEFAULT_IDE_GOTO_TEMPLATE: &str = "code.cmd --goto {file}:{line}";
 
 /// Splits a user-provided command template into argv tokens (whitespace-separated, double-quote
 /// grouping for tokens containing spaces — no shell metacharacters are interpreted: no `$`,
@@ -38,6 +41,52 @@ pub fn build_launcher_argv(template: &str, path: &Path) -> Result<Vec<String>, &
 /// Validates a template without needing a real path — used before persisting a user's setting.
 pub fn validate_launcher_template(template: &str) -> Result<(), &'static str> {
     build_launcher_argv(template, Path::new(".")).map(|_| ())
+}
+
+/// Builds argv for "open this file at this line" from an open-at-line template. Requires both
+/// `{file}` and `{line}`; `{path}` (the checkout folder) is substituted too when the template
+/// uses it. Same tokenizer as every other template: no shell, no metacharacters.
+pub fn build_launcher_goto_argv(
+    template: &str,
+    checkout: &Path,
+    file: &Path,
+    line: u32,
+) -> Result<Vec<String>, &'static str> {
+    let trimmed = template.trim();
+    if trimmed.is_empty() {
+        return Err("Command template cannot be empty.");
+    }
+    if trimmed.contains('\0') {
+        return Err("Command template cannot contain NUL bytes.");
+    }
+
+    let tokens = tokenize(trimmed)?;
+    if tokens.is_empty() {
+        return Err("Command template cannot be empty.");
+    }
+    if !tokens.iter().any(|t| t.contains("{file}")) {
+        return Err("Open-at-line template must include {file}.");
+    }
+    if !tokens.iter().any(|t| t.contains("{line}")) {
+        return Err("Open-at-line template must include {line}.");
+    }
+
+    let checkout_str = checkout.to_string_lossy();
+    let file_str = file.to_string_lossy();
+    let line_str = line.to_string();
+    Ok(tokens
+        .into_iter()
+        .map(|t| {
+            t.replace("{path}", &checkout_str)
+                .replace("{file}", &file_str)
+                .replace("{line}", &line_str)
+        })
+        .collect())
+}
+
+/// Validates an open-at-line template without needing a real file.
+pub fn validate_launcher_goto_template(template: &str) -> Result<(), &'static str> {
+    build_launcher_goto_argv(template, Path::new("."), Path::new("./file"), 1).map(|_| ())
 }
 
 fn tokenize(input: &str) -> Result<Vec<String>, &'static str> {
@@ -113,5 +162,29 @@ mod tests {
         assert!(validate_launcher_template(DEFAULT_IDE_TEMPLATE).is_ok());
         assert!(validate_launcher_template(DEFAULT_TERMINAL_TEMPLATE).is_ok());
         assert!(validate_launcher_template(DEFAULT_EXPLORER_TEMPLATE).is_ok());
+        assert!(validate_launcher_goto_template(DEFAULT_IDE_GOTO_TEMPLATE).is_ok());
+    }
+
+    #[test]
+    fn builds_goto_argv_with_file_and_line() {
+        let argv = build_launcher_goto_argv(
+            "code.cmd --goto {file}:{line}",
+            Path::new("C:\\Work\\app"),
+            Path::new("C:\\Work\\app\\src\\main.rs"),
+            42,
+        )
+        .expect("argv");
+        assert_eq!(
+            argv,
+            vec!["code.cmd", "--goto", "C:\\Work\\app\\src\\main.rs:42"]
+        );
+    }
+
+    #[test]
+    fn goto_template_requires_both_file_and_line() {
+        assert!(validate_launcher_goto_template("code.cmd --goto {file}").is_err());
+        assert!(validate_launcher_goto_template("code.cmd --goto {line}").is_err());
+        assert!(validate_launcher_goto_template("code.cmd {path}").is_err());
+        assert!(validate_launcher_goto_template("subl {file}:{line}").is_ok());
     }
 }

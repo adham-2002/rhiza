@@ -73,6 +73,7 @@ import {
   initializePlainFolder,
   normalizeIpcError,
   openInLauncher,
+  openSearchResult,
   previewBatch,
   previewCommit,
   publishRepository,
@@ -786,6 +787,15 @@ function AppContent({
     }
   }
 
+  async function handleOpenSearchResult(itemId: string, path: string, lineNumber: number) {
+    setActionError(null);
+    try {
+      await openSearchResult(itemId, path, lineNumber);
+    } catch (err) {
+      if (mountedRef.current) setActionError(normalizeIpcError(err));
+    }
+  }
+
   function handleTableKeyDown(e: React.KeyboardEvent<HTMLTableSectionElement>) {
     if (filteredRows.length === 0) return;
     const currentIdx = filteredRows.findIndex((r) => r.id === selectedItemId);
@@ -1223,7 +1233,12 @@ function AppContent({
               onSelectRepo={handleSelectRow}
             />
           ) : activeNav === "search" ? (
-            <SearchView onOpenInIde={(itemId) => void handleLaunch(itemId, "vscode")} />
+            <SearchView
+              onOpenInIde={(itemId) => void handleLaunch(itemId, "vscode")}
+              onOpenMatch={(itemId, path, lineNumber) =>
+                void handleOpenSearchResult(itemId, path, lineNumber)
+              }
+            />
           ) : activeNav === "providers" ? (
             <div className="mx-auto max-w-3xl space-y-5">
               <div>

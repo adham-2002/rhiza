@@ -10,9 +10,10 @@ import {
 const DEFAULT_IDE_TEMPLATE = "code.cmd {path}";
 const DEFAULT_TERMINAL_TEMPLATE = "wt.exe -d {path}";
 const DEFAULT_EXPLORER_TEMPLATE = "explorer.exe {path}";
+const DEFAULT_IDE_GOTO_TEMPLATE = "code.cmd --goto {file}:{line}";
 
 interface FieldSpec {
-  readonly key: "ide" | "terminal" | "explorer";
+  readonly key: "ide" | "terminal" | "explorer" | "ideGoto";
   readonly label: string;
   readonly placeholder: string;
   readonly defaultValue: string;
@@ -37,6 +38,12 @@ const FIELDS: readonly FieldSpec[] = [
     placeholder: "explorer.exe {path}",
     defaultValue: DEFAULT_EXPLORER_TEMPLATE,
   },
+  {
+    key: "ideGoto",
+    label: "Editor: open at line",
+    placeholder: "code.cmd --goto {file}:{line}  or  subl {file}:{line}",
+    defaultValue: DEFAULT_IDE_GOTO_TEMPLATE,
+  },
 ];
 
 export function LauncherSettingsPanel() {
@@ -53,6 +60,7 @@ export function LauncherSettingsPanel() {
           ide: settings.ideTemplate,
           terminal: settings.terminalTemplate,
           explorer: settings.explorerTemplate,
+          ideGoto: settings.ideGotoTemplate,
         });
       })
       .catch((err: unknown) => {
@@ -77,11 +85,17 @@ export function LauncherSettingsPanel() {
     setSaveState("saving");
     setError(null);
     try {
-      const saved = await saveLauncherSettings(values.ide, values.terminal, values.explorer);
+      const saved = await saveLauncherSettings(
+        values.ide,
+        values.terminal,
+        values.explorer,
+        values.ideGoto,
+      );
       setValues({
         ide: saved.ideTemplate,
         terminal: saved.terminalTemplate,
         explorer: saved.explorerTemplate,
+        ideGoto: saved.ideGotoTemplate,
       });
       setSaveState("saved");
       setTimeout(() => setSaveState("idle"), 1800);
@@ -100,9 +114,12 @@ export function LauncherSettingsPanel() {
         <div>
           <h2 className="sg-text-strong text-base font-semibold">Launcher commands</h2>
           <p className="sg-text-muted mt-0.5 text-sm">
-            Choose what opens when you launch a project. Each command template must include{" "}
-            <code className="font-mono-tabular">{"{path}"}</code>, which is replaced with the
-            project folder — no shell is involved, so quote a token if it needs spaces.
+            Choose what opens when you launch a project. The first three templates must include{" "}
+            <code className="font-mono-tabular">{"{path}"}</code>, replaced with the project folder.
+            The open-at-line template must include{" "}
+            <code className="font-mono-tabular">{"{file}"}</code> and{" "}
+            <code className="font-mono-tabular">{"{line}"}</code>, replaced when you click a search
+            result. No shell is involved, so quote a token if it needs spaces.
           </p>
         </div>
       </div>

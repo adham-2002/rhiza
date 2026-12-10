@@ -258,6 +258,16 @@ pub fn open_in_launcher(
 }
 
 #[tauri::command]
+pub fn open_search_result(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    item_id: String,
+    path: String,
+    line_number: u32,
+) -> Result<(), IpcError> {
+    inventory.open_search_result(&item_id, &path, line_number)
+}
+
+#[tauri::command]
 pub fn preview_batch(
     inventory: State<'_, Arc<LocalInventoryService>>,
     op: BulkOperationKind,
@@ -291,8 +301,14 @@ pub fn save_launcher_settings(
     ide_template: String,
     terminal_template: String,
     explorer_template: String,
+    ide_goto_template: String,
 ) -> Result<LauncherSettings, IpcError> {
-    inventory.save_launcher_settings(&ide_template, &terminal_template, &explorer_template)
+    inventory.save_launcher_settings(
+        &ide_template,
+        &terminal_template,
+        &explorer_template,
+        &ide_goto_template,
+    )
 }
 
 #[tauri::command]

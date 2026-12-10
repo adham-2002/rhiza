@@ -2,8 +2,9 @@ use crate::discovery::{
     DiscoveryServiceError, detach_root, register_root_checked, scan_and_persist_root,
 };
 use crate::launcher::{
-    DEFAULT_EXPLORER_TEMPLATE, DEFAULT_IDE_TEMPLATE, DEFAULT_TERMINAL_TEMPLATE,
-    build_launcher_argv, validate_launcher_template,
+    DEFAULT_EXPLORER_TEMPLATE, DEFAULT_IDE_GOTO_TEMPLATE, DEFAULT_IDE_TEMPLATE,
+    DEFAULT_TERMINAL_TEMPLATE, build_launcher_argv, build_launcher_goto_argv,
+    validate_launcher_goto_template, validate_launcher_template,
 };
 use crate::scheduler::OperationScheduler;
 use crate::writes::{ReviewStore, WriteReviewFingerprint};
@@ -1215,33 +1216,7 @@ impl LocalInventoryService {
     /// Launches an approved local tool (`explorer`, `terminal`, or `vscode`) on a registered item
     /// using direct executable arguments with zero shell interpolation.
     pub fn open_in_launcher(&self, item_id: &str, launcher: &str) -> Result<(), IpcError> {
-        let catalog = self.catalog.lock().expect("catalog lock");
-        let path_str: String = catalog
-            .connection()
-            .query_row(
-                "SELECT li.display_path FROM local_item li
-                 JOIN root r ON r.id = li.root_id
-                 WHERE li.id = ?1 AND r.enabled = 1 AND li.detached_at IS NULL",
-                [item_id],
-                |row| row.get(0),
-            )
-            .map_err(|_| {
-                IpcError::new(
-                    IpcErrorCode::Missing,
-                    "Selected project is not registered.",
-                    false,
-                )
-            })?;
-        drop(catalog);
-
-        let dir = PathBuf::from(&path_str);
-        if !dir.is_dir() {
-            return Err(IpcError::new(
-                IpcErrorCode::Missing,
-                "Project directory does not exist on disk.",
-                false,
-            ));
-        }
+        let dir = self.checkout_dir_for(item_id)?;
 
         if launcher == "remote" {
             let Some(url) = extract_origin_web_url(&dir) else {
@@ -1292,9 +1267,116 @@ impl LocalInventoryService {
         Ok(())
     }
 
+    /// Resolves one registered, trusted checkout's on-disk folder, or a typed error. Shared by
+    /// every launcher path so the "is this really a registered directory" check exists once.
+    fn checkout_dir_for(&self, item_id: &str) -> Result<PathBuf, IpcError> {
+        let path_str: String = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .query_row(
+                    "SELECT li.display_path FROM local_item li
+                     JOIN root r ON r.id = li.root_id
+                     WHERE li.id = ?1 AND r.enabled = 1 AND li.detached_at IS NULL",
+                    [item_id],
+                    |row| row.get(0),
+                )
+                .map_err(|_| {
+                    IpcError::new(
+                        IpcErrorCode::Missing,
+                        "Selected project is not registered.",
+                        false,
+                    )
+                })?
+        };
+
+        let dir = PathBuf::from(&path_str);
+        if !dir.is_dir() {
+            return Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "Project directory does not exist on disk.",
+                false,
+            ));
+        }
+        Ok(dir)
+    }
+
+    /// Opens one search result at its file and line with the user's open-at-line template. The
+    /// relative path comes from ripgrep output, so it is checked to stay inside the checkout
+    /// before anything launches: no absolute path, no `..`, no NUL, and the resolved file must
+    /// really exist under the checkout.
+    pub fn open_search_result(
+        &self,
+        item_id: &str,
+        relative_path: &str,
+        line_number: u32,
+    ) -> Result<(), IpcError> {
+        let dir = self.checkout_dir_for(item_id)?;
+
+        if line_number == 0 {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Line number must be 1 or greater.",
+                false,
+            ));
+        }
+
+        let relative = Path::new(relative_path);
+        let stays_inside = !relative_path.trim().is_empty()
+            && !relative_path.contains('\0')
+            && !relative.is_absolute()
+            && relative
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !stays_inside {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Search result path must be relative to its checkout.",
+                false,
+            ));
+        }
+
+        let checkout_root = dir.canonicalize().map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Missing,
+                "Project directory does not exist on disk.",
+                false,
+            )
+        })?;
+        let file = dir.join(relative).canonicalize().map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Missing,
+                "That file no longer exists in this checkout.",
+                false,
+            )
+        })?;
+        if !file.starts_with(&checkout_root) || !file.is_file() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Search result path must stay inside its checkout.",
+                false,
+            ));
+        }
+
+        let template = self.launcher_template("launcher.ide.goto")?;
+        let argv = build_launcher_goto_argv(&template, &dir, &file, line_number)
+            .map_err(|msg| IpcError::new(IpcErrorCode::InvalidInput, msg.to_string(), false))?;
+        let mut cmd = std::process::Command::new(&argv[0]);
+        cmd.args(&argv[1..]);
+        cmd.spawn().map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "The open-at-line launcher was not found on PATH.",
+                false,
+            )
+        })?;
+        Ok(())
+    }
+
     fn launcher_template(&self, setting_key: &str) -> Result<String, IpcError> {
         let default = match setting_key {
             "launcher.ide" => DEFAULT_IDE_TEMPLATE,
+            "launcher.ide.goto" => DEFAULT_IDE_GOTO_TEMPLATE,
             "launcher.terminal" => DEFAULT_TERMINAL_TEMPLATE,
             "launcher.explorer" => DEFAULT_EXPLORER_TEMPLATE,
             _ => unreachable!("internal setting key"),
@@ -1312,22 +1394,26 @@ impl LocalInventoryService {
             ide_template: self.launcher_template("launcher.ide")?,
             terminal_template: self.launcher_template("launcher.terminal")?,
             explorer_template: self.launcher_template("launcher.explorer")?,
+            ide_goto_template: self.launcher_template("launcher.ide.goto")?,
         })
     }
 
-    /// Validates and persists all three launcher command templates. Rejects the whole update if
-    /// any one template is empty, unparsable, or missing the required `{path}` placeholder —
-    /// nothing is partially saved.
+    /// Validates and persists all four launcher command templates. Rejects the whole update if
+    /// any one template is empty, unparsable, missing the required `{path}` placeholder, or — for
+    /// the open-at-line template — missing `{file}` or `{line}`. Nothing is partially saved.
     pub fn save_launcher_settings(
         &self,
         ide_template: &str,
         terminal_template: &str,
         explorer_template: &str,
+        ide_goto_template: &str,
     ) -> Result<LauncherSettings, IpcError> {
         for template in [ide_template, terminal_template, explorer_template] {
             validate_launcher_template(template)
                 .map_err(|msg| IpcError::new(IpcErrorCode::InvalidInput, msg.to_string(), false))?;
         }
+        validate_launcher_goto_template(ide_goto_template)
+            .map_err(|msg| IpcError::new(IpcErrorCode::InvalidInput, msg.to_string(), false))?;
 
         let catalog = self.catalog.lock().expect("catalog lock");
         let persist = |key: &str, value: &str| {
@@ -1338,6 +1424,7 @@ impl LocalInventoryService {
         persist("launcher.ide", ide_template)?;
         persist("launcher.terminal", terminal_template)?;
         persist("launcher.explorer", explorer_template)?;
+        persist("launcher.ide.goto", ide_goto_template)?;
         drop(catalog);
 
         self.get_launcher_settings()
@@ -3119,6 +3206,106 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&staging);
+    }
+
+    fn register_checkout(service: &LocalInventoryService, root: &Path, repo: &Path) -> String {
+        let catalog = service.catalog.lock().expect("catalog lock");
+        let ws_id = service.current_workspace();
+        let root_id = catalog
+            .register_root(
+                &ws_id,
+                &root.to_string_lossy(),
+                &root.to_string_lossy(),
+                "fixture-key",
+                3,
+            )
+            .expect("register root");
+        catalog
+            .upsert_local_item(
+                &root_id,
+                None,
+                &repo.to_string_lossy(),
+                &repo.to_string_lossy(),
+                None,
+                LocalItemKind::Checkout,
+                TrustState::Trusted,
+                1,
+            )
+            .expect("register local item")
+    }
+
+    /// The open-at-line path is fed by ripgrep output, so it must refuse anything that would
+    /// leave the checkout before any launcher is spawned.
+    #[test]
+    fn open_search_result_rejects_paths_that_escape_the_checkout() {
+        let root = temp_dir("open-search-result-paths");
+        let repo = root.join("repo");
+        init_repo_with_one_commit(&repo);
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let item_id = register_checkout(&service, &root, &repo);
+
+        for bad in [
+            "../escape.txt",
+            "..\\escape.txt",
+            "C:\\Windows\\win.ini",
+            "",
+            "sub/../../escape.txt",
+        ] {
+            let err = service
+                .open_search_result(&item_id, bad, 1)
+                .expect_err("an escaping path must be rejected");
+            assert_eq!(err.code, IpcErrorCode::InvalidInput, "path {bad:?}");
+        }
+
+        let err = service
+            .open_search_result(&item_id, "hello.txt", 0)
+            .expect_err("line 0 must be rejected");
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+
+        let err = service
+            .open_search_result(&item_id, "missing.txt", 1)
+            .expect_err("a file that is not there must be rejected");
+        assert_eq!(err.code, IpcErrorCode::Missing);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Proves the happy path gets all the way to spawning the configured template: a template
+    /// naming an executable that does not exist can only fail at the spawn, which is exactly the
+    /// `unavailable` error, while a template missing `{line}` is refused before it is ever saved.
+    #[test]
+    fn open_search_result_uses_the_configured_goto_template() {
+        let root = temp_dir("open-search-result-launch");
+        let repo = root.join("repo");
+        init_repo_with_one_commit(&repo);
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let item_id = register_checkout(&service, &root, &repo);
+
+        service
+            .save_launcher_settings(
+                DEFAULT_IDE_TEMPLATE,
+                DEFAULT_TERMINAL_TEMPLATE,
+                DEFAULT_EXPLORER_TEMPLATE,
+                "spidergit-no-such-editor-xyz {file}:{line}",
+            )
+            .expect("save launcher settings");
+
+        let err = service
+            .open_search_result(&item_id, "hello.txt", 1)
+            .expect_err("the fixture editor does not exist");
+        assert_eq!(err.code, IpcErrorCode::Unavailable);
+
+        let err = service
+            .save_launcher_settings(
+                DEFAULT_IDE_TEMPLATE,
+                DEFAULT_TERMINAL_TEMPLATE,
+                DEFAULT_EXPLORER_TEMPLATE,
+                "spidergit-no-such-editor-xyz {file}",
+            )
+            .expect_err("a goto template without {line} must be rejected");
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// `load_protected_token` is the half of the DPAPI credential path that was previously

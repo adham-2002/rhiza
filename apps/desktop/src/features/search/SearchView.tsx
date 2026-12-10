@@ -10,6 +10,8 @@ import {
 export interface SearchViewProps {
   /** Opens the checkout holding a match in the user's configured IDE launcher. */
   readonly onOpenInIde: (checkoutId: string) => void;
+  /** Opens one match at its file and line in the user's configured open-at-line launcher. */
+  readonly onOpenMatch: (checkoutId: string, path: string, lineNumber: number) => void;
 }
 
 type SearchState =
@@ -19,7 +21,7 @@ type SearchState =
   | { kind: "unavailable"; message: string }
   | { kind: "error"; message: string };
 
-export function SearchView({ onOpenInIde }: SearchViewProps) {
+export function SearchView({ onOpenInIde, onOpenMatch }: SearchViewProps) {
   const [query, setQuery] = useState("");
   const [regexMode, setRegexMode] = useState(false);
   const [state, setState] = useState<SearchState>({ kind: "idle" });
@@ -62,6 +64,7 @@ export function SearchView({ onOpenInIde }: SearchViewProps) {
         <h2 className="text-lg font-semibold sg-text-strong">Search code</h2>
         <p className="text-sm sg-text-muted">
           Searches every trusted checkout in this workspace using ripgrep. Nothing is persisted.
+          Click a result to open it at that line in your editor.
         </p>
       </div>
 
@@ -146,14 +149,19 @@ export function SearchView({ onOpenInIde }: SearchViewProps) {
                 </div>
                 <ul className="font-mono-tabular space-y-1 text-xs">
                   {group.matches.map((m, idx) => (
-                    <li
-                      key={`${m.path}-${m.lineNumber}-${idx}`}
-                      className="flex items-start gap-2 rounded sg-canvas px-2.5 py-1.5"
-                    >
-                      <span className="sg-text-faint shrink-0">
-                        {m.path}:{m.lineNumber}
-                      </span>
-                      <span className="sg-text-muted truncate">{m.lineText}</span>
+                    <li key={`${m.path}-${m.lineNumber}-${idx}`}>
+                      <button
+                        type="button"
+                        title={`Open ${m.path}:${m.lineNumber} in your editor`}
+                        aria-label={`Open ${m.path} at line ${m.lineNumber} in your editor`}
+                        onClick={() => onOpenMatch(m.checkoutId, m.path, m.lineNumber)}
+                        className="sg-canvas flex w-full cursor-pointer items-start gap-2 rounded px-2.5 py-1.5 text-left transition hover:brightness-110"
+                      >
+                        <span className="sg-text-faint shrink-0">
+                          {m.path}:{m.lineNumber}
+                        </span>
+                        <span className="sg-text-muted truncate">{m.lineText}</span>
+                      </button>
                     </li>
                   ))}
                 </ul>

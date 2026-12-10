@@ -66,6 +66,7 @@ pub fn run() {
             commands::dashboard::get_checkout_detail,
             commands::dashboard::get_weekly_activity_report,
             commands::dashboard::open_in_launcher,
+            commands::dashboard::open_search_result,
             commands::dashboard::search_code,
             commands::dashboard::get_launcher_settings,
             commands::dashboard::save_launcher_settings
