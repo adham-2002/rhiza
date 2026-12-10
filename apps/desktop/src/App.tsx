@@ -1941,7 +1941,20 @@ function AppContent({
               {/* Multi-View Repository Display (Grid / Compact / Table) */}
               {filteredRows.length === 0 ? (
                 <div className="sg-card rounded-lg border border-dashed py-14 text-center">
-                  <p className="sg-text-muted text-sm">No repositories match the current filter.</p>
+                  {activeNav === "starred" && pinnedRows.length === 0 ? (
+                    <>
+                      <Star className="sg-text-faint mx-auto mb-3 h-6 w-6" />
+                      <p className="sg-text-strong text-sm font-semibold">Nothing starred yet</p>
+                      <p className="sg-text-muted mt-1 text-xs">
+                        Click the star on a repository card to keep it here and at the top of the
+                        board.
+                      </p>
+                    </>
+                  ) : (
+                    <p className="sg-text-muted text-sm">
+                      No repositories match the current filter.
+                    </p>
+                  )}
                   {(searchQuery ||
                     selectedGroup !== "all" ||
                     statusFilter !== "all" ||
@@ -2054,20 +2067,21 @@ function AppContent({
                               </button>
                               <button
                                 type="button"
-                                aria-label={row.pinned ? `Unpin ${row.name}` : `Pin ${row.name}`}
+                                title={row.pinned ? `Unstar ${row.name}` : `Star ${row.name}`}
+                                aria-label={row.pinned ? `Unstar ${row.name}` : `Star ${row.name}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  void runMutation("Saving pin…", () =>
+                                  void runMutation("Saving star…", () =>
                                     saveItemAnnotation(row.id, row.note ?? "", !row.pinned),
                                   );
                                 }}
                                 className={`cursor-pointer p-0.5 transition ${
                                   row.pinned
                                     ? "text-amber-400"
-                                    : "sg-text-faint opacity-0 group-hover:opacity-100 hover:text-amber-400"
+                                    : "sg-text-faint opacity-60 hover:text-amber-400 hover:opacity-100"
                                 }`}
                               >
-                                <Pin
+                                <Star
                                   className={`h-3.5 w-3.5 ${row.pinned ? "fill-amber-400" : ""}`}
                                 />
                               </button>
@@ -2629,12 +2643,15 @@ function AppContent({
                                       <div className="flex items-start gap-2">
                                         <button
                                           type="button"
+                                          title={
+                                            row.pinned ? `Unstar ${row.name}` : `Star ${row.name}`
+                                          }
                                           aria-label={
-                                            row.pinned ? `Unpin ${row.name}` : `Pin ${row.name}`
+                                            row.pinned ? `Unstar ${row.name}` : `Star ${row.name}`
                                           }
                                           onClick={(e) => {
                                             e.stopPropagation();
-                                            void runMutation("Saving pin…", () =>
+                                            void runMutation("Saving star…", () =>
                                               saveItemAnnotation(
                                                 row.id,
                                                 row.note ?? "",
@@ -2645,7 +2662,7 @@ function AppContent({
                                           className={`mt-0.5 cursor-pointer transition ${
                                             row.pinned
                                               ? "text-amber-400"
-                                              : "sg-text-faint opacity-0 group-hover:opacity-100 hover:text-amber-600 dark:hover:text-amber-300"
+                                              : "sg-text-faint opacity-60 hover:text-amber-600 hover:opacity-100 dark:hover:text-amber-300"
                                           }`}
                                         >
                                           <Star
