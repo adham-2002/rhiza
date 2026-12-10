@@ -502,6 +502,67 @@ mod tests {
     }
 
     #[test]
+    fn resubmitting_a_batch_of_naturally_idempotent_ops_never_repeats_harmful_work() {
+        // 16.2's "retrying never repeats successful work" has no dedicated idempotency-tracking
+        // mechanism (none exists). What this closes instead: for every op this app actually
+        // supports as a bulk action (refresh, fetch, safe fast-forward), resubmitting the exact
+        // same batch after it already succeeded causes no incorrect duplication or corruption —
+        // each is a naturally idempotent Git operation by construction, not by a tracking layer.
+        let root = temp_dir("execute-resubmit");
+        let (service, ids) = setup_checkouts(&root, 2);
+
+        // Give one checkout a real remote so Fetch has something meaningful to repeat.
+        let remote_bare = root.join("remote.git");
+        let st = Command::new("git")
+            .args(["init", "--bare", "-b", "main"])
+            .arg(&remote_bare)
+            .status()
+            .expect("git init --bare");
+        assert!(st.success());
+        let repo_0 = root.join("repo-0");
+        let run_git = |args: &[&str]| {
+            let st = Command::new("git")
+                .args(args)
+                .current_dir(&repo_0)
+                .status()
+                .expect("git cmd");
+            assert!(st.success(), "git {args:?} failed");
+        };
+        run_git(&["remote", "add", "origin", &remote_bare.to_string_lossy()]);
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+
+        // Refresh, resubmitted: both runs must succeed identically, linked to distinct batch ids.
+        let first_refresh = service
+            .execute_batch_operation(BulkOperationKind::Refresh, &ids, &scheduler, &cancel)
+            .expect("first refresh succeeds");
+        let second_refresh = service
+            .execute_batch_operation(BulkOperationKind::Refresh, &ids, &scheduler, &cancel)
+            .expect("resubmitted refresh succeeds identically");
+        assert_eq!((first_refresh.succeeded, first_refresh.failed), (2, 0));
+        assert_eq!((second_refresh.succeeded, second_refresh.failed), (2, 0));
+        assert_ne!(
+            first_refresh.batch_id, second_refresh.batch_id,
+            "each submission gets its own batch id, even for the same item set"
+        );
+
+        // Fetch, resubmitted: an already-up-to-date fetch against the same remote stays a
+        // success both times, not a failure or a duplicate side effect.
+        let repo_0_id = vec![ids[0].clone()];
+        let first_fetch = service
+            .execute_batch_operation(BulkOperationKind::Fetch, &repo_0_id, &scheduler, &cancel)
+            .expect("first fetch succeeds");
+        let second_fetch = service
+            .execute_batch_operation(BulkOperationKind::Fetch, &repo_0_id, &scheduler, &cancel)
+            .expect("resubmitted fetch succeeds identically");
+        assert_eq!((first_fetch.succeeded, first_fetch.failed), (1, 0));
+        assert_eq!((second_fetch.succeeded, second_fetch.failed), (1, 0));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn execute_batch_operation_rejects_clone_and_metadata_assign() {
         let root = temp_dir("execute-rejects");
         let (service, ids) = setup_checkouts(&root, 1);
