@@ -1507,6 +1507,11 @@ function AppContent({
                       />
                     </div>
                   </div>
+                  <p className="sg-text-muted text-[11px]">
+                    {provKind === "github"
+                      ? "Use a fine-grained token with read-only Contents access. SpiderGit reads your repository list and clones with it; it never pushes. Anything wider than read-only Contents is more access than the app needs."
+                      : "Use a token with read_api and read_repository scope. SpiderGit reads your project list and clones with it; it never pushes."}
+                  </p>
                   <p className="sg-text-faint text-[11px]">
                     Verified live against{" "}
                     {provKind === "github" ? "GitHub /user" : "GitLab /api/v4/user"} and encrypted
