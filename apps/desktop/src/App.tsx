@@ -1526,6 +1526,12 @@ function AppContent({
                     <HardDrive className="h-4 w-4 text-[#0f9f84]" />
                     Registered roots ({activeWorkspace.label})
                   </h3>
+                  {busyAction !== null && (
+                    <p className="mb-2 text-[11px] sg-text-faint">
+                      Detach and Trust stay disabled until “{busyAction}” finishes, so they never
+                      look dead without saying why.
+                    </p>
+                  )}
                   <ul className="space-y-2.5">
                     {snapshot.roots.map((root) => (
                       <li
@@ -1803,12 +1809,20 @@ function AppContent({
                   <button
                     type="button"
                     disabled={busyAction !== null}
+                    title={
+                      busyAction !== null
+                        ? `Cloning waits until “${busyAction}” finishes`
+                        : "Clone a repository into one of your roots"
+                    }
                     onClick={() => setCloneModalOpen(true)}
                     className="sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:opacity-60"
                   >
                     <GitBranch className="h-3.5 w-3.5" />
                     Clone…
                   </button>
+                  {busyAction !== null && (
+                    <span className="sg-text-faint text-[11px]">waits for “{busyAction}”</span>
+                  )}
 
                   <button
                     type="button"
