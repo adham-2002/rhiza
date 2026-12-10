@@ -440,6 +440,22 @@ function AppContent({
   const mountedRef = useRef(true);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Opening the Changes tab starts with every changed file selected: the usual case is "commit
+  // what I just touched", and unticking one file is cheaper than ticking ten. The key holds the
+  // item plus the exact file list, so a manual untick survives a snapshot refresh while a
+  // genuinely different working tree selects again. Conflicted files stay out: Git refuses them
+  // until they are resolved.
+  const autoSelectedKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (inspectorTab !== "changes") return;
+    if (selectedItemId === null || detail === null || detailLoading) return;
+    const selectable = detail.changedFiles.filter((f) => !f.conflict).map((f) => f.path);
+    const key = `${selectedItemId}::${selectable.length}::${selectable.join("|")}`;
+    if (autoSelectedKeyRef.current === key) return;
+    autoSelectedKeyRef.current = key;
+    setSelectedPaths(selectable);
+  }, [detail, detailLoading, inspectorTab, selectedItemId]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {

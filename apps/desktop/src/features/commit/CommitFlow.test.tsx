@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../../App.tsx";
 import {
@@ -7,6 +7,7 @@ import {
   type CheckoutDetail,
   type DashboardSnapshot,
   type HealthResponse,
+  type StatusFileEntry,
 } from "../../lib/ipc.ts";
 import { useDashboardStore } from "../../lib/store.ts";
 
@@ -109,14 +110,30 @@ const DETAIL: CheckoutDetail = {
   remotes: [],
 };
 
-function renderChangesTab() {
+const CONFLICT_FILE: StatusFileEntry = {
+  path: "src/merge.js",
+  origPath: null,
+  staged: "U",
+  unstaged: "U",
+  untracked: false,
+  conflict: true,
+  submodule: null,
+};
+
+function renderApp(detail: CheckoutDetail = DETAIL) {
   render(
     <App
       healthLoader={async () => READY_HEALTH}
       snapshotLoader={async () => SNAPSHOT}
-      detailLoader={async () => DETAIL}
+      detailLoader={async () => detail}
     />,
   );
+}
+
+async function openChangesTab() {
+  fireEvent.click(await screen.findByText("alpha-api"));
+  fireEvent.click(await screen.findByRole("tab", { name: "changes" }));
+  await screen.findByText("src/app.js");
 }
 
 function checkboxFor(path: string): HTMLInputElement {
@@ -133,15 +150,33 @@ function checkboxFor(path: string): HTMLInputElement {
 
 describe("Commit selection in the Changes tab", () => {
   it("selects a changed file when the row is clicked, not only the checkbox", async () => {
-    renderChangesTab();
-    fireEvent.click(await screen.findByText("alpha-api"));
-    fireEvent.click(await screen.findByRole("tab", { name: "changes" }));
-    await screen.findByText("src/app.js");
+    renderApp();
+    await openChangesTab();
 
-    expect(checkboxFor("src/app.js").checked).toBe(false);
-    fireEvent.click(screen.getByText("src/app.js"));
     expect(checkboxFor("src/app.js").checked).toBe(true);
     fireEvent.click(screen.getByText("src/app.js"));
     expect(checkboxFor("src/app.js").checked).toBe(false);
+    fireEvent.click(screen.getByText("src/app.js"));
+    expect(checkboxFor("src/app.js").checked).toBe(true);
+  });
+
+  it("preselects every changed file when the Changes tab opens", async () => {
+    renderApp();
+    await openChangesTab();
+
+    await waitFor(() => expect(checkboxFor("src/util.js").checked).toBe(true));
+    expect(checkboxFor("src/app.js").checked).toBe(true);
+    expect(checkboxFor("notes.txt").checked).toBe(true);
+    expect(screen.getByRole("button", { name: "Review (3) before commit" })).toBeInTheDocument();
+  });
+
+  it("leaves a conflicted file out of the preselection", async () => {
+    renderApp({ ...DETAIL, changedFiles: [...DETAIL.changedFiles, CONFLICT_FILE] });
+    await openChangesTab();
+    await screen.findByText("src/merge.js");
+
+    await waitFor(() => expect(checkboxFor("src/app.js").checked).toBe(true));
+    expect(checkboxFor("src/merge.js").checked).toBe(false);
+    expect(screen.getByRole("button", { name: "Review (3) before commit" })).toBeInTheDocument();
   });
 });
