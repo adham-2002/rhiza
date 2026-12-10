@@ -22,6 +22,8 @@ export type ActiveIndicator =
 
 export interface ThemeTokens {
   canvas: string;
+  /** Base tint painted over an OS backdrop; equals canvas for opaque designs. */
+  tint: string;
   chrome: string;
   card: string;
   table: string;
@@ -77,6 +79,8 @@ export interface ThemeFlags {
   activeIndicator: ActiveIndicator;
   /** Measured card height in pixels for card designs; 0 for row and table designs. */
   cardMinHeight: number;
+  /** "acrylic" asks the desktop runtime for a blurred OS backdrop behind a transparent window. */
+  backdrop: "acrylic" | "none";
 }
 
 export interface ThemeDefinition {
@@ -98,6 +102,7 @@ export const THEMES: ThemeDefinition[] = [
       "Light editorial: serif headlines and descriptions, hairline rules, oxblood accent, text-only navigation.",
     tokens: {
       canvas: "#F7F5EF",
+      tint: "#F7F5EF",
       chrome: "#F3F0E8",
       card: "#F7F5EF",
       table: "#FBF9F3",
@@ -143,6 +148,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 3,
       activeIndicator: "border-top-accent",
       cardMinHeight: 238,
+      backdrop: "none",
     },
   },
   {
@@ -153,6 +159,7 @@ export const THEMES: ThemeDefinition[] = [
       "macOS native: traffic lights, centred title, segmented control, grey sidebar, system blue accent.",
     tokens: {
       canvas: "#F5F5F7",
+      tint: "#F5F5F7",
       chrome: "#F7F7F9",
       card: "#FFFFFF",
       table: "#FFFFFF",
@@ -198,6 +205,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 3,
       activeIndicator: "ring",
       cardMinHeight: 250,
+      backdrop: "none",
     },
   },
   {
@@ -208,6 +216,7 @@ export const THEMES: ThemeDefinition[] = [
       "Dense pro tool: repos as 47px rows instead of cards, 11px type, compact chrome, dark slate.",
     tokens: {
       canvas: "#17181B",
+      tint: "#17181B",
       chrome: "#1B1C20",
       card: "#17181B",
       table: "#141518",
@@ -253,6 +262,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 1,
       activeIndicator: "left-bar",
       cardMinHeight: 0,
+      backdrop: "none",
     },
   },
   {
@@ -263,6 +273,7 @@ export const THEMES: ThemeDefinition[] = [
       "Cardless table-first: column headers, sortable-looking rows, light blue accent, repos you scan rather than cards you read.",
     tokens: {
       canvas: "#FFFFFF",
+      tint: "#FFFFFF",
       chrome: "#FFFFFF",
       card: "#FCFDFE",
       table: "#F7F8FA",
@@ -308,6 +319,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 1,
       activeIndicator: "left-bar",
       cardMinHeight: 0,
+      backdrop: "none",
     },
   },
   {
@@ -318,6 +330,7 @@ export const THEMES: ThemeDefinition[] = [
       "Typography-led: 40px stat numbers, 23px repo names, two-column layout, uppercase mono labels, orange-red accent.",
     tokens: {
       canvas: "#0B0B0C",
+      tint: "#0B0B0C",
       chrome: "#0B0B0C",
       card: "#0B0B0C",
       table: "#0B0B0C",
@@ -363,6 +376,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 2,
       activeIndicator: "border-top-accent",
       cardMinHeight: 248,
+      backdrop: "none",
     },
   },
   {
@@ -373,6 +387,7 @@ export const THEMES: ThemeDefinition[] = [
       "Neumorphic: light grey-blue surface, extruded and inset shadows, pill chips, large radii, no borders anywhere.",
     tokens: {
       canvas: "#E8EBF1",
+      tint: "#E8EBF1",
       chrome: "#E8EBF1",
       card: "#E8EBF1",
       table: "#E8EBF1",
@@ -418,6 +433,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 3,
       activeIndicator: "ring",
       cardMinHeight: 255,
+      backdrop: "none",
     },
   },
   {
@@ -428,6 +444,7 @@ export const THEMES: ThemeDefinition[] = [
       "High-contrast console: amber on black, mono everywhere, bracketed states, prompt search, live git log pane.",
     tokens: {
       canvas: "#050505",
+      tint: "#050505",
       chrome: "#080706",
       card: "#050505",
       table: "#0A0908",
@@ -473,6 +490,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 1,
       activeIndicator: "left-bar",
       cardMinHeight: 0,
+      backdrop: "none",
     },
   },
   {
@@ -483,6 +501,7 @@ export const THEMES: ThemeDefinition[] = [
       "Linear/Vercel restraint: white, hairline borders, one dark primary button, everything else muted.",
     tokens: {
       canvas: "#FFFFFF",
+      tint: "#FFFFFF",
       chrome: "#FFFFFF",
       card: "#FFFFFF",
       table: "#FFFFFF",
@@ -528,6 +547,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 3,
       activeIndicator: "border-top-accent",
       cardMinHeight: 247,
+      backdrop: "none",
     },
   },
   {
@@ -538,6 +558,7 @@ export const THEMES: ThemeDefinition[] = [
       "Colourful product style: aurora gradient background, per-card accent colours, pill tags, playful.",
     tokens: {
       canvas: "#120826",
+      tint: "#120826",
       chrome: "#120826",
       card: "#120826",
       table: "rgba(0, 0, 0, 0.25)",
@@ -583,6 +604,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 3,
       activeIndicator: "ring",
       cardMinHeight: 268,
+      backdrop: "none",
     },
   },
   {
@@ -593,6 +615,7 @@ export const THEMES: ThemeDefinition[] = [
       "Windows 95: bevelled chrome, teal desktop, pixel title, output console, hard 1px relief borders.",
     tokens: {
       canvas: "#008080",
+      tint: "#008080",
       chrome: "#C0C0C0",
       card: "#008080",
       table: "#FFFFFF",
@@ -638,6 +661,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 1,
       activeIndicator: "border-top-accent",
       cardMinHeight: 0,
+      backdrop: "none",
     },
   },
   {
@@ -648,6 +672,7 @@ export const THEMES: ThemeDefinition[] = [
       "Frosted translucent panels floating over a soft gradient; depth comes from blur and light, not borders.",
     tokens: {
       canvas: "#E9EDF8",
+      tint: "#E9EDF8",
       chrome: "rgba(255, 255, 255, 0.52)",
       card: "rgba(255, 255, 255, 0.52)",
       table: "rgba(255, 255, 255, 0.52)",
@@ -694,6 +719,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 3,
       activeIndicator: "ring",
       cardMinHeight: 255,
+      backdrop: "none",
     },
   },
   {
@@ -704,6 +730,7 @@ export const THEMES: ThemeDefinition[] = [
       "Raw black frames, hard offset shadows, zero radius, uppercase repo names, hazard-stripe status bar.",
     tokens: {
       canvas: "#FFFDF2",
+      tint: "#FFFDF2",
       chrome: "#FFFFFF",
       card: "#FFFFFF",
       table: "#FFFFFF",
@@ -749,6 +776,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 2,
       activeIndicator: "shadow",
       cardMinHeight: 274,
+      backdrop: "none",
     },
   },
   {
@@ -759,6 +787,7 @@ export const THEMES: ThemeDefinition[] = [
       "SAP/Oracle grey: 34px rows, 9.5px labels, bevelled square buttons, blue selection bar, maximum rows per screen.",
     tokens: {
       canvas: "#EFEFEF",
+      tint: "#EFEFEF",
       chrome: "#F4F4F4",
       card: "#FFFFFF",
       table: "#FFFFFF",
@@ -804,6 +833,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 1,
       activeIndicator: "left-bar",
       cardMinHeight: 0,
+      backdrop: "none",
     },
   },
   {
@@ -814,6 +844,7 @@ export const THEMES: ThemeDefinition[] = [
       "Material 3: tonal lavender surfaces, pill buttons, filled purple primary, 18px radii, soft elevation.",
     tokens: {
       canvas: "#FEF7FF",
+      tint: "#FEF7FF",
       chrome: "#FFFBFE",
       card: "#FFFBFE",
       table: "#FFFBFE",
@@ -859,6 +890,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 3,
       activeIndicator: "border-top-accent",
       cardMinHeight: 266,
+      backdrop: "none",
     },
   },
   {
@@ -869,6 +901,7 @@ export const THEMES: ThemeDefinition[] = [
       "Terminal data grid: black with amber and cyan values, mono everywhere, bordered cells, ticker status strip.",
     tokens: {
       canvas: "#000000",
+      tint: "#000000",
       chrome: "#000000",
       card: "#000000",
       table: "#0F0F0F",
@@ -914,6 +947,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 1,
       activeIndicator: "left-bar",
       cardMinHeight: 0,
+      backdrop: "none",
     },
   },
   {
@@ -924,6 +958,7 @@ export const THEMES: ThemeDefinition[] = [
       "Warm cream paper, serif headlines, thin rules, two-column rhythm, abstract photo tiles on the repo cards.",
     tokens: {
       canvas: "#FAF8F4",
+      tint: "#FAF8F4",
       chrome: "#FFFFFF",
       card: "#FFFFFF",
       table: "#FFFFFF",
@@ -969,6 +1004,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 3,
       activeIndicator: "border-top-accent",
       cardMinHeight: 434,
+      backdrop: "none",
     },
   },
   {
@@ -979,6 +1015,7 @@ export const THEMES: ThemeDefinition[] = [
       "Strict 12-column grid, one type scale, sparing red accent, hairline rules, everything flush left.",
     tokens: {
       canvas: "#FFFFFF",
+      tint: "#FFFFFF",
       chrome: "#FFFFFF",
       card: "#FFFFFF",
       table: "#FFFFFF",
@@ -1024,6 +1061,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 3,
       activeIndicator: "left-bar",
       cardMinHeight: 256,
+      backdrop: "none",
     },
   },
   {
@@ -1034,6 +1072,7 @@ export const THEMES: ThemeDefinition[] = [
       "Sci-fi heads-up display: cyan wireframe, corner brackets, scanning grid, glowing stat gauges.",
     tokens: {
       canvas: "#04080E",
+      tint: "#04080E",
       chrome: "rgba(0, 229, 255, 0.035)",
       card: "rgba(0, 229, 255, 0.035)",
       table: "rgba(0, 229, 255, 0.035)",
@@ -1079,6 +1118,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 3,
       activeIndicator: "border-top-accent",
       cardMinHeight: 268,
+      backdrop: "none",
     },
   },
   {
@@ -1089,6 +1129,7 @@ export const THEMES: ThemeDefinition[] = [
       "High-contrast light theme, 15px body text, 48px targets, thick focus rings, state shown in text and width, not colour alone.",
     tokens: {
       canvas: "#FFFFFF",
+      tint: "#FFFFFF",
       chrome: "#FFFFFF",
       card: "#FFFFFF",
       table: "#F2F2F2",
@@ -1134,6 +1175,7 @@ export const THEMES: ThemeDefinition[] = [
       columns: 1,
       activeIndicator: "left-bar",
       cardMinHeight: 0,
+      backdrop: "none",
     },
   },
   {
@@ -1144,6 +1186,7 @@ export const THEMES: ThemeDefinition[] = [
       "Cream and terracotta, soft rounded cards, generous spacing, calm unhurried hierarchy.",
     tokens: {
       canvas: "#E9DCC3",
+      tint: "#E9DCC3",
       chrome: "#F7EEDC",
       card: "#E9DCC3",
       table: "#FBF5E7",
@@ -1189,6 +1232,64 @@ export const THEMES: ThemeDefinition[] = [
       columns: 3,
       activeIndicator: "ring",
       cardMinHeight: 264,
+      backdrop: "none",
+    },
+  },
+  {
+    id: "21-clear",
+    name: "Clear",
+    mode: "dark",
+    description:
+      "Transparent: the Windows 11 acrylic backdrop shows the desktop through the window, with a frost and tint you control in Settings.",
+    tokens: {
+      canvas: "rgba(12, 14, 18, 0.35)",
+      tint: "#0c0e12",
+      chrome: "rgba(16, 19, 24, 0.55)",
+      card: "rgba(255, 255, 255, 0.06)",
+      table: "rgba(255, 255, 255, 0.04)",
+      input: "rgba(255, 255, 255, 0.08)",
+      group: "rgba(255, 255, 255, 0.03)",
+      hover: "rgba(255, 255, 255, 0.1)",
+      navActive: "rgba(255, 255, 255, 0.12)",
+      selected: "rgba(37, 184, 154, 0.18)",
+      border: "rgba(255, 255, 255, 0.12)",
+      borderStrong: "rgba(255, 255, 255, 0.22)",
+      text: "#e6e8ec",
+      textStrong: "#ffffff",
+      textMuted: "#a8aeba",
+      textFaint: "#7d8492",
+      accent: "#2dd4bf",
+      accentHover: "#5eead4",
+      accentInk: "#06201c",
+      badgeBg: "rgba(255, 255, 255, 0.1)",
+      danger: "#f87171",
+      warn: "#fbbf24",
+      ok: "#4ade80",
+      info: "#7dd3fc",
+      tag1: "#c4b5fd",
+      tag2: "#f9a8d4",
+      tag3: "#fdba74",
+      tag4: "#7dd3fc",
+    },
+    shape: {
+      radius: 12,
+      rowHeight: 34,
+      cardPadding: 16,
+      density: "comfortable",
+      cardBorderWidth: 1,
+      cardShadow: "0 1px 2px rgba(0, 0, 0, 0.25)",
+      fontSans: '"Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif',
+      fontMono: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
+      uppercaseLabels: false,
+    },
+    flags: {
+      defaultView: "grid",
+      cardStyle: "raised",
+      showMinimap: true,
+      columns: 3,
+      activeIndicator: "ring",
+      cardMinHeight: 200,
+      backdrop: "acrylic",
     },
   },
 ];
@@ -1279,6 +1380,7 @@ export function applyTheme(theme: ThemeDefinition, root?: HTMLElement | null): v
   target.setAttribute("data-theme", theme.mode);
   target.setAttribute("data-theme-id", theme.id);
   target.setAttribute("data-theme-upper", theme.shape.uppercaseLabels ? "true" : "false");
+  target.setAttribute("data-backdrop", theme.flags.backdrop === "acrylic" ? "on" : "off");
   for (const [name, value] of Object.entries(themeCssVars(theme))) {
     target.style.setProperty(name, value);
   }

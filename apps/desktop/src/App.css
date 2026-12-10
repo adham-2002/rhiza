@@ -115,6 +115,28 @@ body,
   height: var(--sg-row-h);
 }
 
+/* Clear theme: the window itself is transparent, the OS paints a blurred backdrop behind it, and
+   these two variables (set by the Glass controls) decide how much tint and frost sit on top. */
+[data-backdrop="on"] body,
+[data-backdrop="on"] #root {
+  background-color: transparent;
+}
+
+[data-backdrop="on"] .sg-canvas {
+  background-color: color-mix(
+    in srgb,
+    var(--sg-tint) calc(var(--sg-glass-tint, 0.35) * 100%),
+    transparent
+  );
+}
+
+[data-backdrop="on"] .sg-card,
+[data-backdrop="on"] .sg-pill,
+[data-backdrop="on"] .sg-input,
+[data-backdrop="on"] .sg-chrome {
+  backdrop-filter: blur(var(--sg-glass-frost, 12px));
+}
+
 [data-theme-upper="true"] .sg-badge {
   text-transform: uppercase;
   letter-spacing: 0.04em;

@@ -56,6 +56,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  setWindowBackdrop,
   cancelJob,
   checkHealth,
   cloneRepository,
@@ -99,6 +100,8 @@ import {
 import { useDashboardStore } from "./lib/store.ts";
 import { applyTheme, getTheme } from "./lib/themes.ts";
 import { ThemePicker } from "./features/settings/ThemePicker.tsx";
+import { GlassControls } from "./features/settings/GlassControls.tsx";
+import { applyGlass, loadGlass } from "./lib/glass.ts";
 import { RootPicker } from "./features/roots/RootPicker.tsx";
 import { LauncherSettingsPanel } from "./features/settings/LauncherSettingsPanel.tsx";
 import { ActivityView } from "./features/activity/ActivityView.tsx";
@@ -465,10 +468,24 @@ function AppContent({
   } = useDashboardStore();
 
   const theme = getTheme(themeId);
+  const [backdrop, setBackdrop] = useState<"acrylic" | "mica" | "none">("none");
 
   useEffect(() => {
     applyTheme(theme);
+    // The Clear theme asks the desktop for a blurred OS backdrop; every other theme clears it.
+    const wantsBackdrop = theme.flags.backdrop === "acrylic";
+    setWindowBackdrop(wantsBackdrop ? "acrylic" : "none")
+      .then((applied) => {
+        setBackdrop(applied === "acrylic" || applied === "mica" ? applied : "none");
+      })
+      .catch(() => {
+        setBackdrop("none");
+      });
   }, [theme]);
+
+  useEffect(() => {
+    applyGlass(loadGlass());
+  }, []);
 
   const didInitRef = useRef(false);
   const mountedRef = useRef(true);
@@ -1541,6 +1558,12 @@ function AppContent({
                   Appearance
                 </h3>
                 <ThemePicker activeId={themeId} onSelect={setThemeId} />
+                <div className="sg-border mt-5 border-t pt-4">
+                  <h4 className="sg-text-strong mb-2 flex items-center gap-2 text-xs font-semibold">
+                    Glass controls
+                  </h4>
+                  <GlassControls backdrop={backdrop} />
+                </div>
               </section>
 
               <LauncherSettingsPanel />

@@ -198,6 +198,15 @@ async function invokeTyped<T>(command: string, args?: Record<string, unknown>): 
   }
 }
 
+/**
+ * Ask the desktop runtime for a blurred OS backdrop behind the window (Windows 11 acrylic, mica as
+ * the fallback), or to clear it. Resolves to the material the OS actually applied, or "none" when
+ * the runtime cannot do an OS backdrop at all, so the UI can say which one it got.
+ */
+export function setWindowBackdrop(material: "acrylic" | "none"): Promise<string> {
+  return invokeTyped<string>("set_window_backdrop", { material });
+}
+
 export function getDashboardSnapshot(): Promise<DashboardSnapshot> {
   return invokeTyped<DashboardSnapshot>("get_dashboard_snapshot");
 }

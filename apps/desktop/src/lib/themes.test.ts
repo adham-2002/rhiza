@@ -10,9 +10,14 @@ import {
 } from "./themes.ts";
 
 describe("theme registry", () => {
-  it("registers twenty themes with unique ids", () => {
-    expect(THEMES).toHaveLength(20);
-    expect(new Set(THEMES.map((theme) => theme.id)).size).toBe(20);
+  it("registers the twenty designs plus the Clear theme, with unique ids", () => {
+    expect(THEMES).toHaveLength(21);
+    expect(new Set(THEMES.map((theme) => theme.id)).size).toBe(21);
+  });
+
+  it("keeps exactly one theme that asks the desktop for a backdrop", () => {
+    const withBackdrop = THEMES.filter((theme) => theme.flags.backdrop === "acrylic");
+    expect(withBackdrop.map((theme) => theme.id)).toEqual(["21-clear"]);
   });
 
   it("covers both modes and every density", () => {
