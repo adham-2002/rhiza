@@ -179,4 +179,20 @@ describe("Commit selection in the Changes tab", () => {
     expect(checkboxFor("src/merge.js").checked).toBe(false);
     expect(screen.getByRole("button", { name: "Review (3) before commit" })).toBeInTheDocument();
   });
+
+  it("shows a commit failure under the commit button, in words rather than a banner code", async () => {
+    renderApp();
+    await openChangesTab();
+    await waitFor(() => expect(checkboxFor("src/app.js").checked).toBe(true));
+
+    fireEvent.change(screen.getByPlaceholderText(/Commit message/), {
+      target: { value: "Update the demo app" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review (3) before commit" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.closest("form")).not.toBeNull();
+    expect(alert).toHaveTextContent(/The commit failed/);
+    expect(alert.textContent ?? "").not.toMatch(/INTERNAL|INVALID_INPUT|STALE_REVIEW|DENIED/);
+  });
 });

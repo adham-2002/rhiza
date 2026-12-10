@@ -110,6 +110,26 @@ import { PushReviewPanel } from "./features/push/PushReviewPanel.tsx";
 import type { BulkMetadataPatch, PushPreview } from "./lib/ipc.ts";
 import "./App.css";
 
+/** A commit failure in the words a person can act on, instead of an error code. */
+function commitErrorMessage(err: unknown): string {
+  const { code, safeMessage } = normalizeIpcError(err);
+  const detail = safeMessage.trim();
+  switch (code) {
+    case "stale_review":
+      return "The files changed since you reviewed them, so nothing was committed. Review them again and confirm.";
+    case "timeout":
+      return "Git took too long, so the commit was not made. Try again.";
+    case "unavailable":
+      return "Git is not available right now, so nothing was committed.";
+    case "cancelled":
+      return "The commit was cancelled. Nothing was committed.";
+    default:
+      return detail.length > 0
+        ? `The commit failed: ${detail}`
+        : "The commit failed. Nothing was committed.";
+  }
+}
+
 export interface AppProps {
   readonly healthLoader?: () => Promise<HealthResponse>;
   readonly snapshotLoader?: () => Promise<DashboardSnapshot>;
@@ -375,6 +395,9 @@ function AppContent({
   // Inspector commit & notes state
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [commitMsg, setCommitMsg] = useState("");
+  // A commit failure belongs under the commit button, in words: the page-level banner at the
+  // top of the pane reads as a raw error code and sits far from what actually failed.
+  const [commitError, setCommitError] = useState<string | null>(null);
   const [commitReview, setCommitReview] = useState<{
     reviewId: string;
     paths: string[];
@@ -725,7 +748,12 @@ function AppContent({
     selectItem(row.id);
   };
 
-  async function runMutation(label: string, fn: () => Promise<unknown>, successNotice?: string) {
+  async function runMutation(
+    label: string,
+    fn: () => Promise<unknown>,
+    successNotice?: string,
+    onError?: (err: unknown) => void,
+  ): Promise<boolean> {
     setBusyAction(label);
     setActionError(null);
     setActionNotice(null);
@@ -741,8 +769,16 @@ function AppContent({
           }, 3000);
         }
       }
+      return true;
     } catch (err) {
-      if (mountedRef.current) setActionError(normalizeIpcError(err));
+      if (mountedRef.current) {
+        if (onError) {
+          onError(err);
+        } else {
+          setActionError(normalizeIpcError(err));
+        }
+      }
+      return false;
     } finally {
       if (mountedRef.current) setBusyAction(null);
     }
@@ -2998,6 +3034,7 @@ function AppContent({
                           const paths = [...selectedPaths];
                           setBusyAction("Preparing review…");
                           setActionError(null);
+                          setCommitError(null);
                           previewCommit(selectedRow.id, paths, msg)
                             .then((preview) =>
                               setCommitReview({
@@ -3008,7 +3045,7 @@ function AppContent({
                                 truncated: preview.diffTruncated,
                               }),
                             )
-                            .catch((err: unknown) => setActionError(normalizeIpcError(err)))
+                            .catch((err: unknown) => setCommitError(commitErrorMessage(err)))
                             .finally(() => setBusyAction(null));
                         }}
                         className="space-y-2 border-t sg-border pt-3"
@@ -3038,7 +3075,9 @@ function AppContent({
                                     review.msg,
                                   ),
                                 "Committed changes (secret review passed).",
-                              ).then(() => {
+                                (err) => setCommitError(commitErrorMessage(err)),
+                              ).then((ok) => {
+                                if (!ok) return;
                                 setCommitMsg("");
                                 setSelectedPaths([]);
                                 setCommitReview(null);
@@ -3054,6 +3093,14 @@ function AppContent({
                         >
                           Review ({selectedPaths.length}) before commit
                         </button>
+                        {commitError !== null && (
+                          <p
+                            role="alert"
+                            className="rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11px] leading-4 text-red-600 dark:text-red-200"
+                          >
+                            {commitError}
+                          </p>
+                        )}
                       </form>
                     </>
                   ) : (
