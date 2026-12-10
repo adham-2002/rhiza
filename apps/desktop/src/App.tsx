@@ -106,6 +106,7 @@ import {
   type ManifestKind,
 } from "./lib/ipc.ts";
 import { useDashboardStore } from "./lib/store.ts";
+import { StripVariantProbe, stripVariant } from "./features/dashboard/StripVariants.tsx";
 import { applyTheme, captionBaseColor, captionTextColor, getTheme } from "./lib/themes.ts";
 import { ThemePicker } from "./features/settings/ThemePicker.tsx";
 import { GlassControls } from "./features/settings/GlassControls.tsx";
@@ -1757,7 +1758,8 @@ function AppContent({
             ) : (
               <div className="space-y-3.5">
                 {/* Row 1 — Color-Coded Repo Health Minimap Strip (syncs to active filter) */}
-                {filteredRows.length > 0 && (
+                {stripVariant() > 0 ? <StripVariantProbe rows={filteredRows} /> : null}
+                {stripVariant() === 0 && filteredRows.length > 0 && (
                   <div
                     aria-label="Repository health minimap"
                     className="flex flex-wrap items-center gap-1"
