@@ -40,6 +40,7 @@ the code path the app actually runs. See each plan's `docs/evidence/NN.md` for t
 | ☑ | [28 · Real batch execution](28-batch-execution.md) | [13](13-clone.md) · [15](15-publish.md) · [16](16-batch.md) | A reviewed bulk operation actually runs: revalidated, scheduler-bounded, real cancellation, genuinely linked to a batch record. |
 | ☑ | [29 · Real code search execution](29-search-execution.md) | [18](18-insights.md) | Code search actually runs: a trusted `rg` resolved from `PATH`, grouped by checkout, globally capped, scheduler-bounded. Closes the last backend gap from the plan-23 backfill. |
 | ☑ | [30 · Configurable launchers](30-configurable-launchers.md) | [06](06-dashboard.md) | Sub-project E1. IDE, terminal, and file-explorer launcher commands are user-configurable templates (not hardcoded to `code.cmd`), validated and persisted device-wide, with a settings UI. |
+| ☑ | [31 · Sub-project E overview](31-ui-wiring-overview.md) | [26](26-clone-execution.md) · [27](27-publish-orchestration.md) · [28](28-batch-execution.md) · [29](29-search-execution.md) | Design and decomposition only: four new UI surfaces (search, clone, publish, batch) over already-complete backends, each its own plan (32-35). |
 
 ## Working builds
 
