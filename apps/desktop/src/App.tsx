@@ -65,6 +65,7 @@ import {
   createWorkspace,
   detachRoot,
   disconnectProviderAccount,
+  executeBatchOperation,
   fetchAllCheckouts,
   fetchItem,
   getCheckoutDetail,
@@ -72,6 +73,7 @@ import {
   initializePlainFolder,
   normalizeIpcError,
   openInLauncher,
+  previewBatch,
   previewCommit,
   publishRepository,
   pullFastForward,
@@ -82,6 +84,9 @@ import {
   switchWorkspace,
   trustItemAndScan,
   trustRootAndScan,
+  type BatchExecutionReport,
+  type BulkOperationKind,
+  type BulkPreviewRow,
   type CheckoutDetail,
   type DashboardSnapshot,
   type HealthResponse,
@@ -98,6 +103,7 @@ import { SearchView } from "./features/search/SearchView.tsx";
 import { QuickSwitcher } from "./features/switcher/QuickSwitcher.tsx";
 import { ClonePickerModal } from "./features/clone/ClonePickerModal.tsx";
 import { PublishFormModal } from "./features/publish/PublishFormModal.tsx";
+import { BatchActionBar } from "./features/batch/BatchActionBar.tsx";
 import "./App.css";
 
 export interface AppProps {
@@ -351,6 +357,8 @@ function AppContent({
   const [cloneBusy, setCloneBusy] = useState(false);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
   const [newWsName, setNewWsName] = useState("");
   const [newWsEmail, setNewWsEmail] = useState("");
 
@@ -645,6 +653,22 @@ function AppContent({
     };
   }, [selectedRow, detailLoader]);
 
+  function toggleBatchSelection(itemId: string) {
+    setSelectedBatchIds((prev) =>
+      prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId],
+    );
+  }
+
+  function exitSelectMode() {
+    setSelectMode(false);
+    setSelectedBatchIds([]);
+  }
+
+  useEffect(() => {
+    if (selectMode) exitSelectMode();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeNav]);
+
   const handleSelectRow = (row: InventoryRow) => {
     setDetail(null);
     setSelectedPaths([]);
@@ -731,6 +755,26 @@ function AppContent({
     } finally {
       if (mountedRef.current) setPublishBusy(false);
     }
+  }
+
+  async function handleBatchPreview(
+    op: BulkOperationKind,
+    itemIds: string[],
+  ): Promise<BulkPreviewRow[]> {
+    return previewBatch(op, itemIds);
+  }
+
+  async function handleBatchExecute(
+    op: BulkOperationKind,
+    itemIds: string[],
+  ): Promise<BatchExecutionReport> {
+    const report = await executeBatchOperation(op, itemIds);
+    const updated = await getDashboardSnapshot();
+    if (mountedRef.current) {
+      queryClient.setQueryData(["dashboardSnapshot"], updated);
+      setUpdatedLabel(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+    }
+    return report;
   }
 
   async function handleLaunch(itemId: string, launcher: LocalLauncher) {
@@ -1673,6 +1717,18 @@ function AppContent({
 
                   <button
                     type="button"
+                    aria-pressed={selectMode}
+                    onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+                    className={`sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition ${
+                      selectMode ? "sg-nav-active" : ""
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {selectMode ? "Cancel select" : "Select"}
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setActiveNav("settings")}
                     className="sg-btn-primary inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2.5 text-xs font-semibold transition"
                   >
@@ -1829,6 +1885,16 @@ function AppContent({
                           {/* Header: Color-Tinted Monogram Avatar + Name/Path + Pin */}
                           <div className="flex items-start justify-between gap-2.5">
                             <div className="flex min-w-0 items-center gap-2.5">
+                              {selectMode && (
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select ${row.name}`}
+                                  checked={selectedBatchIds.includes(row.id)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={() => toggleBatchSelection(row.id)}
+                                  className="shrink-0 accent-[#25b89a]"
+                                />
+                              )}
                               <span
                                 className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border text-xs font-bold tracking-tight ${col.tint}`}
                               >
@@ -2275,6 +2341,16 @@ function AppContent({
                         }`}
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
+                          {selectMode && (
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${row.name}`}
+                              checked={selectedBatchIds.includes(row.id)}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => toggleBatchSelection(row.id)}
+                              className="shrink-0 accent-[#25b89a]"
+                            />
+                          )}
                           <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[#25b89a]" />
                           <span className="sg-text-strong truncate font-semibold">
                             <bdi>{row.name}</bdi>
@@ -2318,6 +2394,7 @@ function AppContent({
                   <table aria-label="Local projects" className="w-full border-collapse text-left">
                     <thead>
                       <tr className="sg-chrome sg-border sg-text-muted border-b text-[11px] font-medium">
+                        {selectMode && <th className="w-8 px-2 py-2.5" />}
                         <th className="px-4 py-2.5">
                           <button
                             type="button"
@@ -2370,7 +2447,7 @@ function AppContent({
                               onClick={() => toggleGroup(group)}
                               className="cursor-pointer sg-group sg-row"
                             >
-                              <td colSpan={8} className="px-3 py-2">
+                              <td colSpan={selectMode ? 9 : 8} className="px-3 py-2">
                                 <div className="flex items-center gap-2 text-xs">
                                   {isCollapsed ? (
                                     <ChevronRight className="h-3.5 w-3.5 sg-text-muted" />
@@ -2416,6 +2493,20 @@ function AppContent({
                                       isSelected ? "sg-row-selected" : "sg-row  focus:outline-none"
                                     }`}
                                   >
+                                    {selectMode && (
+                                      <td
+                                        className="px-2 py-2.5"
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          aria-label={`Select ${row.name}`}
+                                          checked={selectedBatchIds.includes(row.id)}
+                                          onChange={() => toggleBatchSelection(row.id)}
+                                          className="accent-[#25b89a]"
+                                        />
+                                      </td>
+                                    )}
                                     {/* Repository + SQLite-backed Star + Compact Path */}
                                     <td className="px-4 py-2.5">
                                       <div className="flex items-start gap-2">
@@ -3018,6 +3109,15 @@ function AppContent({
           onPublish={handlePublish}
           onClose={() => setPublishModalOpen(false)}
           onGoToProviders={() => setActiveNav("providers")}
+        />
+      )}
+
+      {selectMode && selectedBatchIds.length > 0 && (
+        <BatchActionBar
+          selectedIds={selectedBatchIds}
+          onClear={exitSelectMode}
+          onPreview={handleBatchPreview}
+          onExecute={handleBatchExecute}
         />
       )}
 
