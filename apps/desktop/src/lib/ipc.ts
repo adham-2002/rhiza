@@ -283,7 +283,9 @@ export function initializePlainFolder(
 }
 
 /** Publishes an already-committed checkout as a new private repository on `accountId`'s
- * provider, adds the remote, and pushes. No UI calls this yet — see `cloneRepository`'s note. */
+ * provider, adds the remote, and pushes. Called from `PublishFormModal` (the "Publish…" button
+ * in the inspector) — fails with a clear message if the checkout has no commits yet, since this
+ * reuses an existing reviewed commit rather than creating one. */
 export function publishRepository(
   itemId: string,
   accountId: string,

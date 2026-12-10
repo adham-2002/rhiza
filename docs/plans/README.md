@@ -43,6 +43,7 @@ the code path the app actually runs. See each plan's `docs/evidence/NN.md` for t
 | ☑ | [31 · Sub-project E overview](31-ui-wiring-overview.md) | [26](26-clone-execution.md) · [27](27-publish-orchestration.md) · [28](28-batch-execution.md) · [29](29-search-execution.md) | Design and decomposition only: four new UI surfaces (search, clone, publish, batch) over already-complete backends, each its own plan (32-35). |
 | ⚠ | [32 · Search panel](32-search-panel.md) | [31](31-ui-wiring-overview.md) | New "Search" nav tab wired to the real `search_code` backend. Automated gates pass; live manual exercise through the Tauri shell was not performed (see evidence). |
 | ⚠ | [33 · Clone picker](33-clone-picker.md) | [31](31-ui-wiring-overview.md) | "Clone…" toolbar button and modal wired to the real `clone_repository` backend, with unit tests. Automated gates pass; live manual exercise through the Tauri shell was not performed (see evidence). |
+| ⚠ | [34 · Publish form](34-publish-form.md) | [31](31-ui-wiring-overview.md) | "Publish…" inspector button and form wired to the real `initialize_plain_folder`/`publish_repository` backends, with unit tests. Shown for plain folders and already-initialized-but-unpublished checkouts. Automated gates pass; live manual exercise through the Tauri shell was not performed (see evidence). |
 
 ## Working builds
 

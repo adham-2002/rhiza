@@ -69,9 +69,11 @@ import {
   fetchItem,
   getCheckoutDetail,
   getDashboardSnapshot,
+  initializePlainFolder,
   normalizeIpcError,
   openInLauncher,
   previewCommit,
+  publishRepository,
   pullFastForward,
   pushCurrentBranch,
   refreshAllCheckouts,
@@ -86,6 +88,7 @@ import {
   type InventoryRow,
   type IpcError,
   type LocalLauncher,
+  type ManifestKind,
 } from "./lib/ipc.ts";
 import { useDashboardStore } from "./lib/store.ts";
 import { RootPicker } from "./features/roots/RootPicker.tsx";
@@ -94,6 +97,7 @@ import { ActivityView } from "./features/activity/ActivityView.tsx";
 import { SearchView } from "./features/search/SearchView.tsx";
 import { QuickSwitcher } from "./features/switcher/QuickSwitcher.tsx";
 import { ClonePickerModal } from "./features/clone/ClonePickerModal.tsx";
+import { PublishFormModal } from "./features/publish/PublishFormModal.tsx";
 import "./App.css";
 
 export interface AppProps {
@@ -345,6 +349,8 @@ function AppContent({
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [cloneModalOpen, setCloneModalOpen] = useState(false);
   const [cloneBusy, setCloneBusy] = useState(false);
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [publishBusy, setPublishBusy] = useState(false);
   const [newWsName, setNewWsName] = useState("");
   const [newWsEmail, setNewWsEmail] = useState("");
 
@@ -692,6 +698,38 @@ function AppContent({
       throw new Error(normalizeIpcError(err).safeMessage);
     } finally {
       if (mountedRef.current) setCloneBusy(false);
+    }
+  }
+
+  async function handlePublish(
+    itemId: string,
+    accountId: string,
+    ownerId: string,
+    repoSlug: string,
+    manifest: ManifestKind | null,
+  ) {
+    setPublishBusy(true);
+    try {
+      if (manifest) {
+        const afterInit = await initializePlainFolder(itemId, manifest);
+        if (mountedRef.current) {
+          queryClient.setQueryData(["dashboardSnapshot"], afterInit);
+        }
+      }
+      const updated = await publishRepository(itemId, accountId, ownerId, repoSlug);
+      if (mountedRef.current) {
+        queryClient.setQueryData(["dashboardSnapshot"], updated);
+        setUpdatedLabel(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+        setActionNotice(`Published "${repoSlug}".`);
+        setTimeout(() => {
+          if (mountedRef.current) setActionNotice(null);
+        }, 3000);
+      }
+      setPublishModalOpen(false);
+    } catch (err) {
+      throw new Error(normalizeIpcError(err).safeMessage);
+    } finally {
+      if (mountedRef.current) setPublishBusy(false);
     }
   }
 
@@ -2695,6 +2733,18 @@ function AppContent({
                   </button>
                 </>
               )}
+              {(selectedRow.kind === "plain_folder" ||
+                (selectedRow.kind === "checkout" && !selectedRow.remoteWebUrl)) && (
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => setPublishModalOpen(true)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded bg-[#25b89a]/20 px-2 py-1 text-xs font-medium text-[#0f9f84] ring-1 ring-[#25b89a]/40 hover:bg-[#25b89a]/30"
+                >
+                  <Cloud className="h-3.5 w-3.5" />
+                  Publish…
+                </button>
+              )}
             </div>
 
             <div role="tablist" className="flex gap-1 border-b sg-border px-4 py-2">
@@ -2957,6 +3007,17 @@ function AppContent({
           busy={cloneBusy}
           onClone={handleClone}
           onClose={() => setCloneModalOpen(false)}
+        />
+      )}
+
+      {publishModalOpen && selectedRow && (
+        <PublishFormModal
+          row={selectedRow}
+          providerAccounts={snapshot.accounts}
+          busy={publishBusy}
+          onPublish={handlePublish}
+          onClose={() => setPublishModalOpen(false)}
+          onGoToProviders={() => setActiveNav("providers")}
         />
       )}
 
