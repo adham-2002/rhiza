@@ -1311,6 +1311,7 @@ export const THEME_STORAGE_KEY = "spidergit-theme-id";
 
 const TOKEN_VARS: ReadonlyArray<readonly [keyof ThemeTokens, string]> = [
   ["canvas", "--sg-canvas"],
+  ["tint", "--sg-tint"],
   ["chrome", "--sg-chrome"],
   ["card", "--sg-card"],
   ["table", "--sg-table"],
