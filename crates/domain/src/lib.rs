@@ -14,6 +14,7 @@ pub mod report;
 pub mod search;
 pub mod status;
 
+pub use batch::BatchProgress;
 pub use batch::{
     BatchExecutionReport, BatchItemResult, BulkOperationKind, BulkPreviewRow, BulkRowDisposition,
 };
@@ -116,6 +117,7 @@ mod ts_binding_tests {
         assert_binding_matches::<BulkPreviewRow>("BulkPreviewRow.ts");
         assert_binding_matches::<BatchItemResult>("BatchItemResult.ts");
         assert_binding_matches::<BatchExecutionReport>("BatchExecutionReport.ts");
+        assert_binding_matches::<BatchProgress>("BatchProgress.ts");
         assert_binding_matches::<SearchMatch>("SearchMatch.ts");
         assert_binding_matches::<SearchResults>("SearchResults.ts");
         assert_binding_matches::<LauncherSettings>("LauncherSettings.ts");

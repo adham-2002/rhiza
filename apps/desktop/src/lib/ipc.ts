@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { BatchExecutionReport } from "./bindings/BatchExecutionReport";
+import type { BatchProgress } from "./bindings/BatchProgress";
 import type { BulkOperationKind } from "./bindings/BulkOperationKind";
 import type { BulkPreviewRow } from "./bindings/BulkPreviewRow";
 import type { CheckoutDetail } from "./bindings/CheckoutDetail";
@@ -17,6 +18,7 @@ import type { SearchResults } from "./bindings/SearchResults";
 import type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
 
 export type { BatchExecutionReport } from "./bindings/BatchExecutionReport";
+export type { BatchProgress } from "./bindings/BatchProgress";
 export type { BatchItemResult } from "./bindings/BatchItemResult";
 export type { BulkOperationKind } from "./bindings/BulkOperationKind";
 export type { BulkPreviewRow } from "./bindings/BulkPreviewRow";
@@ -346,6 +348,12 @@ export function executeBatchOperation(
   itemIds: string[],
 ): Promise<BatchExecutionReport> {
   return invokeTyped<BatchExecutionReport>("execute_batch_operation", { op, itemIds });
+}
+
+/** Where the running batch has got to. Polled by the batch bar while `executeBatchOperation` is in
+ * flight; returns the idle snapshot (finished, zero counts) when nothing is running. */
+export function getBatchProgress(): Promise<BatchProgress> {
+  return invokeTyped<BatchProgress>("get_batch_progress", {});
 }
 
 /** Reviews a proposed commit: rejects already-staged content outside the selection and

@@ -46,6 +46,9 @@ pub struct LocalInventoryService {
     pub(crate) catalog: Mutex<Catalog>,
     active_workspace_id: Mutex<String>,
     generation: AtomicI64,
+    /// Where the running batch has got to, so the UI can show queued/running/terminal counts
+    /// while the work is happening instead of only after it finishes.
+    pub(crate) batch_progress: Mutex<spidergit_domain::BatchProgress>,
 }
 
 impl LocalInventoryService {
@@ -63,6 +66,7 @@ impl LocalInventoryService {
             catalog: Mutex::new(catalog),
             active_workspace_id: Mutex::new(ws_id),
             generation: AtomicI64::new(1),
+            batch_progress: Mutex::new(spidergit_domain::BatchProgress::default()),
         })
     }
 
@@ -79,6 +83,7 @@ impl LocalInventoryService {
             catalog: Mutex::new(catalog),
             active_workspace_id: Mutex::new(ws_id),
             generation: AtomicI64::new(1),
+            batch_progress: Mutex::new(spidergit_domain::BatchProgress::default()),
         })
     }
 

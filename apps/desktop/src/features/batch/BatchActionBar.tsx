@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Eye, Play, X } from "lucide-react";
 import {
+  getBatchProgress,
   normalizeIpcError,
   type BatchExecutionReport,
+  type BatchProgress,
   type BulkOperationKind,
   type BulkPreviewRow,
 } from "../../lib/ipc.ts";
@@ -27,6 +29,8 @@ export interface BatchActionBarProps {
   readonly onClear: () => void;
   readonly onPreview: (op: BulkOperationKind, itemIds: string[]) => Promise<BulkPreviewRow[]>;
   readonly onExecute: (op: BulkOperationKind, itemIds: string[]) => Promise<BatchExecutionReport>;
+  /** Live counts while the batch runs. Defaults to the real IPC call; tests inject a fake. */
+  readonly onProgress?: () => Promise<BatchProgress>;
 }
 
 type Phase =
@@ -42,9 +46,32 @@ export function BatchActionBar({
   onClear,
   onPreview,
   onExecute,
+  onProgress = getBatchProgress,
 }: BatchActionBarProps) {
   const [op, setOp] = useState<BulkOperationKind>("refresh");
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  const [progress, setProgress] = useState<BatchProgress | null>(null);
+
+  // Poll only while a batch is actually in flight. A failed poll is not a failed batch, so it is
+  // swallowed here: the run's own promise is what reports the outcome.
+  useEffect(() => {
+    if (phase.kind !== "running") return;
+    let live = true;
+    const tick = async () => {
+      try {
+        const next = await onProgress();
+        if (live) setProgress(next);
+      } catch {
+        /* the batch's own promise reports failure */
+      }
+    };
+    void tick();
+    const timer = setInterval(() => void tick(), 250);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [phase.kind, onProgress]);
 
   function handleOpChange(next: BulkOperationKind) {
     setOp(next);
@@ -62,6 +89,9 @@ export function BatchActionBar({
   }
 
   async function handleRun() {
+    // Cleared here, in the handler, rather than in the effect: a synchronous setState in an effect
+    // body triggers a second render pass before the first has committed.
+    setProgress(null);
     setPhase({ kind: "running" });
     try {
       const report = await onExecute(op, [...selectedIds]);
@@ -125,7 +155,17 @@ export function BatchActionBar({
           </>
         )}
 
-        {phase.kind === "running" && <span className="sg-text-muted text-xs">Running…</span>}
+        {phase.kind === "running" && progress !== null && progress.total > 0 && (
+          <span className="sg-text-muted font-mono-tabular text-xs">
+            {`${progress.succeeded + progress.failed} of ${progress.total} done`}
+            {progress.running > 0 ? `, ${progress.running} running` : ""}
+            {progress.queued > 0 ? `, ${progress.queued} queued` : ""}
+          </span>
+        )}
+
+        {phase.kind === "running" && (progress === null || progress.total === 0) && (
+          <span className="sg-text-muted text-xs">Running…</span>
+        )}
 
         {phase.kind === "done" && (
           <span className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400">

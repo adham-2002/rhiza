@@ -309,6 +309,15 @@ pub fn execute_batch_operation(
     inventory.execute_batch_operation(op, &item_ids, &scheduler, &cancel)
 }
 
+/// Live counts for the batch that is running, polled by the batch bar while `execute_batch_operation`
+/// is still in flight. Cheap: it clones a small struct under a mutex.
+#[tauri::command]
+pub fn get_batch_progress(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+) -> Result<spidergit_domain::BatchProgress, IpcError> {
+    Ok(inventory.batch_progress())
+}
+
 #[tauri::command]
 pub fn get_launcher_settings(
     inventory: State<'_, Arc<LocalInventoryService>>,

@@ -79,4 +79,34 @@ describe("BatchActionBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(onClear).toHaveBeenCalled();
   });
+
+  it("shows live counts while the batch is still running", async () => {
+    const onPreview = vi.fn().mockResolvedValue([{ checkoutId: "a", disposition: "Eligible" }]);
+    const onExecute = vi.fn().mockImplementation(() => new Promise(() => {}));
+    const onProgress = vi.fn().mockResolvedValue({
+      operation: "batch_refresh",
+      total: 3,
+      queued: 1,
+      running: 1,
+      succeeded: 1,
+      failed: 0,
+      finished: false,
+    });
+
+    render(
+      <BatchActionBar
+        selectedIds={["a"]}
+        onClear={vi.fn()}
+        onPreview={onPreview}
+        onExecute={onExecute}
+        onProgress={onProgress}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Run" }));
+
+    expect(await screen.findByText("1 of 3 done, 1 running, 1 queued")).toBeInTheDocument();
+    expect(onProgress).toHaveBeenCalled();
+  });
 });

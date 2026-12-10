@@ -46,6 +46,38 @@ pub struct BatchItemResult {
     pub message: Option<String>,
 }
 
+/// Live counts for the batch that is running, so the UI can say where it has got to instead of
+/// only telling you when it finished. `finished` is false only while a batch is in flight, and
+/// `queued + running + succeeded + failed` always equals `total`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct BatchProgress {
+    /// The running operation's journal name (`batch_refresh`, `batch_fetch`, `batch_pull`), or
+    /// empty when nothing is running.
+    pub operation: String,
+    pub total: u32,
+    pub queued: u32,
+    pub running: u32,
+    pub succeeded: u32,
+    pub failed: u32,
+    pub finished: bool,
+}
+
+impl Default for BatchProgress {
+    fn default() -> Self {
+        Self {
+            operation: String::new(),
+            total: 0,
+            queued: 0,
+            running: 0,
+            succeeded: 0,
+            failed: 0,
+            finished: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]

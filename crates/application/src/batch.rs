@@ -114,6 +114,16 @@ impl LocalInventoryService {
     /// streams progress either). `Clone` is not supported here — a bulk clone needs a distinct
     /// (root, folder, source URL) per item, not an existing checkout id, so it has no meaningful
     /// preview under this model; `MetadataAssign` is not yet implemented.
+    /// Where the running batch has got to. Idle (finished, zero counts) when nothing is running,
+    /// so a UI can poll this without special-casing "no batch yet".
+    pub fn batch_progress(&self) -> spidergit_domain::BatchProgress {
+        self.batch_progress.lock().expect("progress lock").clone()
+    }
+
+    fn update_batch_progress(&self, update: impl FnOnce(&mut spidergit_domain::BatchProgress)) {
+        update(&mut self.batch_progress.lock().expect("progress lock"));
+    }
+
     pub fn execute_batch_operation(
         &self,
         op: BulkOperationKind,
@@ -160,6 +170,20 @@ impl LocalInventoryService {
             }
         }
 
+        // Live counts start here, before anything is spawned: everything that can run is queued,
+        // and anything already skipped is terminal from the outset.
+        self.update_batch_progress(|p| {
+            *p = spidergit_domain::BatchProgress {
+                operation: op_name.to_string(),
+                total: item_ids.len() as u32,
+                queued: to_run.len() as u32,
+                running: 0,
+                succeeded: 0,
+                failed: (item_ids.len() - to_run.len()) as u32,
+                finished: false,
+            };
+        });
+
         let results = Mutex::new(results);
 
         std::thread::scope(|scope| {
@@ -177,6 +201,11 @@ impl LocalInventoryService {
                 let results_ref = &results;
                 let batch_id_ref = batch_id.as_str();
                 scope.spawn(move || {
+                    self.update_batch_progress(|p| {
+                        p.queued = p.queued.saturating_sub(1);
+                        p.running += 1;
+                    });
+
                     let action_id = {
                         let catalog = self.catalog.lock().expect("catalog lock");
                         catalog
@@ -209,6 +238,15 @@ impl LocalInventoryService {
                         );
                     }
 
+                    self.update_batch_progress(|p| {
+                        p.running = p.running.saturating_sub(1);
+                        if outcome.succeeded {
+                            p.succeeded += 1;
+                        } else {
+                            p.failed += 1;
+                        }
+                    });
+
                     results_ref.lock().expect("results lock").push(outcome);
                 });
             }
@@ -227,6 +265,16 @@ impl LocalInventoryService {
             })
             .count() as u32;
         let failed = total - succeeded - skipped;
+
+        // The finished snapshot is taken from the report itself rather than from the running
+        // counters, so what the UI last sees can never disagree with what it is then told.
+        self.update_batch_progress(|p| {
+            p.queued = 0;
+            p.running = 0;
+            p.succeeded = succeeded;
+            p.failed = total - succeeded;
+            p.finished = true;
+        });
 
         {
             let catalog = self.catalog.lock().expect("catalog lock");
@@ -353,6 +401,35 @@ mod tests {
     use super::*;
     use spidergit_domain::{BulkRowDisposition, LocalItemKind, TrustState};
     use std::process::Command;
+
+    /// Plan 16.2 / plan 31's lifted exclusion: the counts a UI polls while a batch runs.
+    #[test]
+    fn batch_progress_is_idle_before_a_batch_and_matches_the_report_after_it() {
+        let root = temp_dir("progress");
+        let (service, ids) = setup_checkouts(&root, 3);
+
+        let idle = service.batch_progress();
+        assert!(idle.finished, "nothing running means finished");
+        assert_eq!(idle.total, 0);
+        assert!(idle.operation.is_empty());
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+        let report = service
+            .execute_batch_operation(BulkOperationKind::Refresh, &ids, &scheduler, &cancel)
+            .expect("batch runs");
+
+        let progress = service.batch_progress();
+        assert!(progress.finished, "a finished batch says so");
+        assert_eq!(progress.operation, "batch_refresh");
+        assert_eq!(progress.total, report.total);
+        assert_eq!(progress.succeeded, report.succeeded);
+        assert_eq!(progress.failed, report.total - report.succeeded);
+        assert_eq!(progress.queued, 0);
+        assert_eq!(progress.running, 0);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
