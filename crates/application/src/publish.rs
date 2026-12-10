@@ -179,6 +179,31 @@ impl LocalInventoryService {
         scheduler: &OperationScheduler,
         cancel: &CancelToken,
     ) -> Result<DashboardSnapshot, IpcError> {
+        let transport: Arc<dyn HttpTransport> =
+            Arc::new(ReqwestTransport::new().map_err(|e| provider_error_to_ipc(&e))?);
+        self.publish_repository_with_transport(
+            item_id, account_id, owner_id, repo_slug, scheduler, cancel, transport,
+        )
+    }
+
+    /// Plan 15.2's actual implementation, taking the HTTP transport as a parameter so tests can
+    /// substitute a mock and exercise real provider-adapter response parsing (status-code
+    /// mapping, visibility verification) for scenarios that need the network to behave a
+    /// specific way — a name collision, an unavailable namespace, a timeout after the provider
+    /// already created the repository — none of which a live network call can deterministically
+    /// reproduce in a test. `publish_repository` is the real entry point; it just supplies a
+    /// real `ReqwestTransport` here.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn publish_repository_with_transport(
+        &self,
+        item_id: &str,
+        account_id: &str,
+        owner_id: &str,
+        repo_slug: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+        transport: Arc<dyn HttpTransport>,
+    ) -> Result<DashboardSnapshot, IpcError> {
         let registry = {
             let catalog = self.catalog.lock().expect("catalog lock");
             build_target_registry(&catalog)?
@@ -242,8 +267,6 @@ impl LocalInventoryService {
         let token = load_protected_token(account_id)?;
         let instance = validate_https_instance(&format!("https://{instance_key}"))
             .map_err(|e| provider_error_to_ipc(&e))?;
-        let transport: Arc<dyn HttpTransport> =
-            Arc::new(ReqwestTransport::new().map_err(|e| provider_error_to_ipc(&e))?);
         let creds: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::default());
         creds
             .store_secret(account_id, &token)
@@ -375,6 +398,8 @@ impl LocalInventoryService {
 mod tests {
     use super::*;
     use spidergit_domain::{LocalItemKind, TrustState};
+    use spidergit_providers::http::{HttpRequest, HttpResponse};
+    use std::collections::HashMap;
 
     fn temp_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -567,6 +592,197 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err.code, IpcErrorCode::Missing);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A single-use, scripted `HttpTransport` — lets a test drive `publish_repository`'s real
+    /// provider-adapter response parsing (status-code mapping, visibility verification) for
+    /// network scenarios a live call can't deterministically reproduce: 15.2's named "unavailable
+    /// namespace," "name collision," and "timeout after successful creation."
+    struct ScriptedTransport(std::sync::Mutex<Option<Result<HttpResponse, ProviderError>>>);
+
+    impl ScriptedTransport {
+        fn once(result: Result<HttpResponse, ProviderError>) -> Arc<Self> {
+            Arc::new(Self(std::sync::Mutex::new(Some(result))))
+        }
+    }
+
+    impl HttpTransport for ScriptedTransport {
+        fn execute(&self, _request: HttpRequest) -> Result<HttpResponse, ProviderError> {
+            self.0
+                .lock()
+                .expect("scripted transport lock")
+                .take()
+                .expect("transport called more than once in this test")
+        }
+    }
+
+    fn committed_github_checkout_with_connected_account(
+        label: &str,
+    ) -> (PathBuf, LocalInventoryService, String, String) {
+        let root = temp_dir(label);
+        let folder = root.join("my-app");
+        std::fs::create_dir_all(&folder).expect("create folder");
+        std::fs::write(folder.join("a.txt"), "hi\n").expect("write file");
+
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let item_id = register_plain_folder(&service, &root, &folder);
+        service
+            .initialize_plain_folder(&item_id, ManifestKind::Node)
+            .expect("initialize succeeds");
+
+        let run_git = |args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&folder)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+                .status()
+                .expect("git cmd");
+            assert!(st.success());
+        };
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "first"]);
+
+        let account_id = format!("acc-{label}");
+        crate::dashboard::store_protected_token(&account_id, "fake-token-for-tests")
+            .expect("store fixture token");
+        {
+            let catalog = service.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .execute(
+                    "INSERT INTO account (id, provider, instance_key, principal_id, label, credential_ref, last_success_at, created_at, updated_at)
+                     VALUES (?1, 'github', 'github.com', 'probe', 'Test Account', ?2, datetime('now'), datetime('now'), datetime('now'))",
+                    rusqlite::params![account_id, format!("dpapi:{account_id}")],
+                )
+                .expect("insert fixture account");
+        }
+
+        (root, service, item_id, account_id)
+    }
+
+    #[test]
+    fn publish_repository_surfaces_an_unavailable_namespace_without_touching_git() {
+        let (root, service, item_id, account_id) =
+            committed_github_checkout_with_connected_account("publish-404-namespace");
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+
+        let transport = ScriptedTransport::once(Ok(HttpResponse {
+            status: 404,
+            headers: HashMap::new(),
+            body: String::new(),
+        }));
+        let err = service
+            .publish_repository_with_transport(
+                &item_id,
+                &account_id,
+                "nonexistent-org",
+                "repo",
+                &scheduler,
+                &cancel,
+                transport,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::Missing);
+
+        let remotes = std::process::Command::new("git")
+            .args(["remote"])
+            .current_dir(root.join("my-app"))
+            .output()
+            .expect("git remote");
+        assert!(
+            String::from_utf8_lossy(&remotes.stdout).trim().is_empty(),
+            "a namespace-not-found response must not add a local remote"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn publish_repository_surfaces_a_name_collision_without_touching_git() {
+        let (root, service, item_id, account_id) =
+            committed_github_checkout_with_connected_account("publish-collision");
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+
+        // GitHub's real API returns 422 for an already-taken repository name.
+        let transport = ScriptedTransport::once(Ok(HttpResponse {
+            status: 422,
+            headers: HashMap::new(),
+            body: "{\"message\":\"name already exists on this account\"}".to_string(),
+        }));
+        let err = service
+            .publish_repository_with_transport(
+                &item_id,
+                &account_id,
+                "personal",
+                "already-taken",
+                &scheduler,
+                &cancel,
+                transport,
+            )
+            .unwrap_err();
+        // Not specifically mapped by the adapter (falls through to a generic transient status
+        // error) — this test's purpose is proving the collision is surfaced as an error at all,
+        // through real response parsing, and that nothing local was touched; it does not assert
+        // a specific error code, since that's the adapter's own mapping table, not this plan's.
+        assert!(!err.safe_message.is_empty());
+
+        let remotes = std::process::Command::new("git")
+            .args(["remote"])
+            .current_dir(root.join("my-app"))
+            .output()
+            .expect("git remote");
+        assert!(
+            String::from_utf8_lossy(&remotes.stdout).trim().is_empty(),
+            "a name-collision response must not add a local remote"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn publish_repository_surfaces_a_timeout_after_the_provider_may_have_already_created_it() {
+        let (root, service, item_id, account_id) =
+            committed_github_checkout_with_connected_account("publish-timeout");
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+
+        // Models a request that timed out before this process ever saw a response — the
+        // provider may have created the repository anyway; this app has no way to know that
+        // from here, and must not guess or retry destructively.
+        let transport = ScriptedTransport::once(Err(ProviderError::Transient(
+            "request timed out".to_string(),
+        )));
+        let err = service
+            .publish_repository_with_transport(
+                &item_id,
+                &account_id,
+                "personal",
+                "repo",
+                &scheduler,
+                &cancel,
+                transport,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::Unavailable);
+        assert!(err.retryable);
+
+        let remotes = std::process::Command::new("git")
+            .args(["remote"])
+            .current_dir(root.join("my-app"))
+            .output()
+            .expect("git remote");
+        assert!(
+            String::from_utf8_lossy(&remotes.stdout).trim().is_empty(),
+            "an uncertain (timed-out) creation must not add a local remote automatically"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

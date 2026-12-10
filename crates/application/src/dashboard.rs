@@ -2164,7 +2164,7 @@ fn credentials_dir() -> PathBuf {
     std::env::temp_dir().join("SpiderGit").join("credentials")
 }
 
-fn store_protected_token(account_id: &str, token: &str) -> Result<(), IpcError> {
+pub(crate) fn store_protected_token(account_id: &str, token: &str) -> Result<(), IpcError> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 

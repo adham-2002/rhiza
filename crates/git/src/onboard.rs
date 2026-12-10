@@ -63,6 +63,24 @@ pub fn create_gitignore_if_missing(
     }
 }
 
+/// Plan 15.1's "show a diff for manual merge with existing rules" — a pure, non-mutating
+/// computation of which template lines `existing_gitignore` is missing, in template order. Never
+/// writes anything; `create_gitignore_if_missing` already leaves an existing file completely
+/// untouched, and this stays that way — the caller decides what, if anything, to do with the
+/// returned lines.
+pub fn gitignore_merge_diff(existing_gitignore: &str, manifest: ManifestKind) -> Vec<String> {
+    let existing_lines: std::collections::HashSet<&str> = existing_gitignore
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    gitignore_template(manifest)
+        .lines()
+        .filter(|template_line| !existing_lines.contains(template_line.trim()))
+        .map(str::to_string)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +115,21 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gitignore_merge_diff_lists_only_missing_template_lines_in_template_order() {
+        let existing = "custom-rule/\n.env\n*.log\n";
+        let diff = gitignore_merge_diff(existing, ManifestKind::Node);
+        // Node's template is "node_modules/\ndist/\n.env\n.env.local\n*.log\n" — .env and *.log
+        // are already present (in any order/position), node_modules/, dist/, and .env.local are
+        // not.
+        assert_eq!(diff, vec!["node_modules/", "dist/", ".env.local"]);
+    }
+
+    #[test]
+    fn gitignore_merge_diff_is_empty_when_every_template_line_is_already_present() {
+        let existing = "target/\n.env\nextra-custom-rule/\n";
+        assert!(gitignore_merge_diff(existing, ManifestKind::Rust).is_empty());
     }
 }
