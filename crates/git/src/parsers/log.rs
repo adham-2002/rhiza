@@ -51,9 +51,19 @@ pub fn parse_remotes_bytes(raw: &[u8]) -> Vec<RemoteEntry> {
         } else {
             RemoteDirection::Fetch
         };
+        let url = strip_url_credentials(raw_url);
+        // `git remote -v` prints one line per direction, so a plain remote shows up twice with the
+        // same URL. Collapse that into one entry; a remote that genuinely pushes somewhere else
+        // keeps its separate push entry.
+        if remotes
+            .iter()
+            .any(|r: &RemoteEntry| r.name == name && r.url == url)
+        {
+            continue;
+        }
         remotes.push(RemoteEntry {
             name: name.to_string(),
-            url: strip_url_credentials(raw_url),
+            url,
             direction,
         });
     }
@@ -85,8 +95,16 @@ mod tests {
         let remotes_raw =
             b"origin\thttps://user:ghp_secret@github.com/acme/app.git (fetch)\norigin\thttps://user:ghp_secret@github.com/acme/app.git (push)\n";
         let remotes = parse_remotes_bytes(remotes_raw);
-        assert_eq!(remotes.len(), 2);
+        assert_eq!(remotes.len(), 1, "fetch and push of one remote are one row");
         assert!(!remotes[0].url.contains("ghp_secret"));
         assert_eq!(remotes[0].url, "https://github.com/acme/app.git");
+
+        let split_raw = b"origin\thttps://github.com/acme/app.git (fetch)\norigin\thttps://github.com/acme/fork.git (push)\n";
+        let split = parse_remotes_bytes(split_raw);
+        assert_eq!(
+            split.len(),
+            2,
+            "a remote that pushes elsewhere keeps both rows"
+        );
     }
 }
