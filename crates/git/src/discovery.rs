@@ -40,6 +40,13 @@ fn is_reparse_or_symlink(path: &Path) -> bool {
 
 fn is_excluded_name(name: &str, extra: &HashSet<String>) -> bool {
     let lower = name.to_ascii_lowercase();
+    // SpiderGit's own disposable staging/ownership artifacts (e.g. clone's
+    // `.spidergit-clone-staging-<nanos>`) must never be discovered as a real checkout or plain
+    // folder — an orphaned one left by a crash between "clone succeeded" and "promoted" would
+    // otherwise surface under its temporary name as a stray catalog entry.
+    if lower.starts_with(".spidergit-") {
+        return true;
+    }
     DEFAULT_EXCLUSIONS
         .iter()
         .any(|ex| ex.eq_ignore_ascii_case(&lower))
@@ -395,6 +402,28 @@ mod tests {
             "c:\\work\\projects\\sub"
         ));
         assert!(!paths_overlap("C:\\Work\\App1", "C:\\Work\\App2"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn orphaned_clone_staging_directory_is_never_discovered_as_a_checkout() {
+        // Simulates a crash between "git clone succeeded" and "promoted to its final name": an
+        // orphaned staging directory, complete with a real `.git`, left sitting under a
+        // registered root. It must never surface as a stray checkout under its temporary name.
+        let root = temp_root("orphan-staging");
+        let staging = root.join(".spidergit-clone-staging-1234567890");
+        std::fs::create_dir_all(staging.join(".git")).expect("orphaned staging .git");
+        std::fs::write(root.join(".spidergit-clone-staging-1234567890.owned"), "")
+            .expect("orphaned ownership marker");
+
+        let report = scan_root_bfs(&root, &ScanOptions::default()).expect("scan");
+        assert!(
+            report.entries.is_empty(),
+            "an orphaned staging directory must not be discovered: {:?}",
+            report.entries
+        );
+        assert!(report.excluded_count >= 1);
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -55,12 +55,27 @@ fn clone_plan_error_to_ipc(err: ClonePlanError) -> IpcError {
         ClonePlanError::PathTraversal(name) => {
             format!("'{name}' is not a valid single folder name.")
         }
-        ClonePlanError::DestinationExists(path) => {
-            format!("Destination already exists: {}", path.display())
-        }
-        ClonePlanError::CaseCollision(name) => {
-            format!("'{name}' collides case-insensitively with another selected name.")
-        }
+        ClonePlanError::DestinationExists(path, suggestion) => match suggestion {
+            Some(alt) => format!(
+                "Destination already exists: {}. Try \"{alt}\" instead.",
+                path.display()
+            ),
+            None => format!("Destination already exists: {}", path.display()),
+        },
+        ClonePlanError::CaseCollision(name, suggestion) => match suggestion {
+            Some(alt) => format!(
+                "'{name}' collides case-insensitively with another selected name. Try \"{alt}\" instead."
+            ),
+            None => format!("'{name}' collides case-insensitively with another selected name."),
+        },
+        ClonePlanError::ReparsePointRoot(path) => format!(
+            "Destination root {} is a symlink or reparse point and was rejected.",
+            path.display()
+        ),
+        ClonePlanError::RootNotWritable(path) => format!(
+            "Destination root {} rejected a write test — check folder permissions.",
+            path.display()
+        ),
     };
     IpcError::new(IpcErrorCode::InvalidInput, message, false)
 }
@@ -406,5 +421,59 @@ mod tests {
         );
         assert!(validate_clone_source("https://github.com/acme/repo.git").is_ok());
         assert!(validate_clone_source("git@github.com:acme/repo.git").is_ok());
+    }
+
+    #[test]
+    fn clone_repository_cancelled_before_transfer_leaves_no_staging_directory_or_promoted_path() {
+        // 13.2's "interrupt a clone during transfer" — a pre-cancelled token (same determinism
+        // as `runner.rs`'s own cancellation test, rather than a racy mid-flight cancel) must
+        // still leave the destination root exactly as if the clone had never been attempted:
+        // no staging directory, no promoted checkout, no catalog registration.
+        let base = temp_dir("cancelled");
+        let source_repo = base.join("source");
+        init_source_repo_with_one_commit(&source_repo);
+        let dest_root = base.join("dest-root");
+        std::fs::create_dir_all(&dest_root).expect("create dest root");
+
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let root_id = {
+            let catalog = service.catalog.lock().expect("catalog lock");
+            let ws_id = service.current_workspace();
+            catalog
+                .register_root(
+                    &ws_id,
+                    &dest_root.to_string_lossy(),
+                    &dest_root.to_string_lossy(),
+                    "fixture-key",
+                    3,
+                )
+                .expect("register root")
+        };
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let err = service
+            .clone_repository(
+                &root_id,
+                "interrupted-repo",
+                &file_url(&source_repo),
+                &scheduler,
+                &cancel,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::Cancelled);
+
+        assert!(!dest_root.join("interrupted-repo").exists());
+        assert!(
+            dest_root
+                .read_dir()
+                .expect("read dest root")
+                .next()
+                .is_none(),
+            "no staging directory or ownership marker should remain after a cancelled clone"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
