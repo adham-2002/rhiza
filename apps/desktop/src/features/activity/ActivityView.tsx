@@ -54,6 +54,24 @@ function inkFor(color: string): string {
   return lum > 0.35 ? "#0b0d12" : "#ffffff";
 }
 
+/**
+ * Ink that stays readable on a coloured chip: dark on light fills, white on dark ones. White on the
+ * emerald author colour measured 1.92:1, which is below any usable threshold.
+ */
+function inkFor(color: string): string {
+  const hex = color.replace("#", "");
+  if (hex.length < 6) return "#ffffff";
+  const lin = (c: number) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  const lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  return lum > 0.18 ? "#0b0d12" : "#ffffff";
+}
+
 function rowTimestamp(row: InventoryRow): number | null {
   if (row.lastCommitEpoch && row.lastCommitEpoch > 0) return row.lastCommitEpoch;
   if (row.scannedAt?.startsWith("epoch:")) {
