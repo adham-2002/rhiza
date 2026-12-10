@@ -142,8 +142,9 @@ body,
 
 .sg-backdrop-image {
   position: absolute;
-  /* Oversized so the blur has no soft transparent edge to show at the window border. */
-  inset: -18%;
+  /* Barely oversized: enough that a blurred edge never shows at the window border, small enough
+     that the picture keeps the framing the design uses - ribbons under the outer card columns. */
+  inset: -1%;
   background-position: center;
   background-repeat: no-repeat;
   background-size: cover;
