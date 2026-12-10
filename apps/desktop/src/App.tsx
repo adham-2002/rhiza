@@ -2265,7 +2265,7 @@ function AppContent({
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     void runMutation(
-                                      "Pushing…",
+                                      "Preparing review…",
                                       () => startPushPreview(row.id),
                                       `Pushed ${row.name}.`,
                                     );
@@ -2853,7 +2853,7 @@ function AppContent({
                     disabled={busyAction !== null}
                     onClick={() => {
                       void runMutation(
-                        "Pushing…",
+                        "Preparing review…",
                         () => startPushPreview(selectedRow.id),
                         "Branch pushed.",
                       );
