@@ -104,6 +104,8 @@ impl GitLabAdapter {
             is_fork: project.forked_from_project.is_some(),
             parent_external_id: project.forked_from_project.map(|p| p.id.to_string()),
             default_branch: project.default_branch,
+            size_kb: 0,
+            updated_at: None,
             web_url: project.web_url,
             https_clone_url: project.http_url_to_repo,
             ssh_clone_url: project.ssh_url_to_repo,
@@ -138,7 +140,9 @@ impl ProviderAdapter for GitLabAdapter {
             .map_err(|_| ProviderError::Transient("Invalid GitLab /user payload.".to_string()))?;
         Ok(ProviderPrincipal {
             principal_id: user.id.to_string(),
-            display_name: user.name.unwrap_or(user.username),
+            display_name: user.name.unwrap_or_else(|| user.username.clone()),
+            login: user.username,
+            avatar_url: None,
             capabilities: self.capabilities(),
         })
     }

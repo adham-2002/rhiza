@@ -22,6 +22,12 @@ pub struct ProviderCapabilities {
 pub struct ProviderPrincipal {
     pub principal_id: String,
     pub display_name: String,
+    /// The account handle the provider uses in URLs, e.g. a GitHub login. Shown in the UI next
+    /// to the display name so the user can tell two similarly named accounts apart.
+    pub login: String,
+    /// Public avatar URL when the provider has one. The desktop app fetches the bytes through a
+    /// command rather than letting the webview load a remote image.
+    pub avatar_url: Option<String>,
     pub capabilities: ProviderCapabilities,
 }
 
@@ -38,6 +44,11 @@ pub struct RemoteRepoRecord {
     pub is_fork: bool,
     pub parent_external_id: Option<String>,
     pub default_branch: Option<String>,
+    /// Repository size in kilobytes as the provider reports it. `0` when the provider does not
+    /// expose a size (GitLab).
+    pub size_kb: u64,
+    /// Last activity the provider reports, already in RFC 3339 form when it sends one.
+    pub updated_at: Option<String>,
     pub web_url: String,
     pub https_clone_url: String,
     pub ssh_clone_url: String,

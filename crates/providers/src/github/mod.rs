@@ -17,6 +17,7 @@ struct GhUser {
     id: u64,
     login: String,
     name: Option<String>,
+    avatar_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -28,6 +29,9 @@ struct GhRepo {
     archived: bool,
     fork: bool,
     default_branch: Option<String>,
+    #[serde(default)]
+    size: u64,
+    updated_at: Option<String>,
     html_url: String,
     clone_url: String,
     ssh_url: String,
@@ -125,6 +129,8 @@ impl GitHubAdapter {
             is_fork: repo.fork,
             parent_external_id: repo.parent.map(|p| p.id.to_string()),
             default_branch: repo.default_branch,
+            size_kb: repo.size,
+            updated_at: repo.updated_at,
             web_url: repo.html_url,
             https_clone_url: repo.clone_url,
             ssh_clone_url: repo.ssh_url,
@@ -160,7 +166,9 @@ impl ProviderAdapter for GitHubAdapter {
             .map_err(|_| ProviderError::Transient("Invalid GitHub /user payload.".to_string()))?;
         Ok(ProviderPrincipal {
             principal_id: user.id.to_string(),
-            display_name: user.name.unwrap_or(user.login),
+            display_name: user.name.unwrap_or_else(|| user.login.clone()),
+            login: user.login,
+            avatar_url: user.avatar_url,
             capabilities: self.capabilities(),
         })
     }
@@ -285,5 +293,153 @@ impl ProviderAdapter for GitHubAdapter {
 
     fn disconnect(&self, account_id: &str) -> Result<(), ProviderError> {
         self.creds.delete_secret(account_id)
+    }
+}
+
+/// Reads public repository data for a GitHub user with no token at all.
+///
+/// This backs the "use a public username instead" path: the user names an account and sees its
+/// public repositories. It never sends credentials, so it cannot see anything private, and it
+/// drops any entry the API marks private rather than trusting the query to have filtered it.
+pub struct GithubPublicClient {
+    instance: ValidatedInstance,
+    transport: Arc<dyn HttpTransport>,
+}
+
+impl GithubPublicClient {
+    pub fn new(instance: ValidatedInstance, transport: Arc<dyn HttpTransport>) -> Self {
+        Self {
+            instance,
+            transport,
+        }
+    }
+
+    pub fn instance_key(&self) -> &str {
+        self.instance.instance_key.as_str()
+    }
+
+    /// GitHub logins are alphanumeric with single hyphens. Rejecting anything else here keeps a
+    /// typed name out of the request path instead of relying on URL encoding.
+    pub fn validate_login(login: &str) -> Result<&str, ProviderError> {
+        let trimmed = login.trim();
+        let valid = !trimmed.is_empty()
+            && trimmed.len() <= 39
+            && !trimmed.starts_with('-')
+            && !trimmed.ends_with('-')
+            && !trimmed.contains("--")
+            && trimmed
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if valid {
+            Ok(trimmed)
+        } else {
+            Err(ProviderError::Forbidden(
+                "That is not a valid GitHub username.".to_string(),
+            ))
+        }
+    }
+
+    fn headers() -> HashMap<String, String> {
+        let mut h = HashMap::new();
+        h.insert(
+            "Accept".to_string(),
+            "application/vnd.github+json".to_string(),
+        );
+        h.insert("X-GitHub-Api-Version".to_string(), "2022-11-28".to_string());
+        h
+    }
+
+    fn to_record(&self, repo: GhRepo) -> RemoteRepoRecord {
+        RemoteRepoRecord {
+            provider: ProviderKind::Github,
+            instance_key: self.instance.instance_key.clone(),
+            external_id: repo.id.to_string(),
+            full_path: repo.full_name,
+            display_name: repo.name,
+            visibility: if repo.private {
+                "private".to_string()
+            } else {
+                "public".to_string()
+            },
+            archived: repo.archived,
+            is_fork: repo.fork,
+            parent_external_id: repo.parent.map(|p| p.id.to_string()),
+            default_branch: repo.default_branch,
+            size_kb: repo.size,
+            updated_at: repo.updated_at,
+            web_url: repo.html_url,
+            https_clone_url: repo.clone_url,
+            ssh_clone_url: repo.ssh_url,
+        }
+    }
+
+    pub fn probe(&self, login: &str) -> Result<ProviderPrincipal, ProviderError> {
+        let login = Self::validate_login(login)?;
+        let base = self.instance.base_url.as_str().trim_end_matches('/');
+        let resp = self.transport.execute(HttpRequest {
+            method: "GET",
+            url: format!("{base}/users/{login}"),
+            headers: Self::headers(),
+            body: None,
+        })?;
+        if resp.status != 200 {
+            return Err(GitHubAdapter::map_error(
+                resp.status,
+                &resp.headers,
+                &resp.body,
+            ));
+        }
+        let user: GhUser = serde_json::from_str(&resp.body)
+            .map_err(|_| ProviderError::Transient("Invalid GitHub /users payload.".to_string()))?;
+        Ok(ProviderPrincipal {
+            principal_id: user.id.to_string(),
+            display_name: user.name.unwrap_or_else(|| user.login.clone()),
+            login: user.login,
+            avatar_url: user.avatar_url,
+            capabilities: ProviderCapabilities {
+                can_list: true,
+                can_create_private: false,
+                supports_nested_namespaces: false,
+                limitations: vec![
+                    "Public repositories only: no token is connected for this account.".to_string(),
+                ],
+            },
+        })
+    }
+
+    pub fn list_page(&self, login: &str, cursor: Option<&str>) -> Result<RepoPage, ProviderError> {
+        let login = Self::validate_login(login)?;
+        let base = self.instance.base_url.as_str().trim_end_matches('/');
+        let url = match cursor {
+            Some(next) => validate_same_origin_link(&self.instance, next)?.to_string(),
+            None => format!("{base}/users/{login}/repos?type=owner&sort=updated&per_page=100"),
+        };
+        let resp = self.transport.execute(HttpRequest {
+            method: "GET",
+            url,
+            headers: Self::headers(),
+            body: None,
+        })?;
+        if resp.status != 200 {
+            return Err(GitHubAdapter::map_error(
+                resp.status,
+                &resp.headers,
+                &resp.body,
+            ));
+        }
+        let repos: Vec<GhRepo> = serde_json::from_str(&resp.body).map_err(|_| {
+            ProviderError::Transient("Invalid GitHub repository list payload.".to_string())
+        })?;
+        let next_cursor = resp.header("link").and_then(parse_next_link_header);
+        let items: Vec<RemoteRepoRecord> = repos
+            .into_iter()
+            .filter(|repo| !repo.private)
+            .map(|repo| self.to_record(repo))
+            .collect();
+        Ok(RepoPage {
+            complete: next_cursor.is_none(),
+            items,
+            next_cursor,
+        })
     }
 }
