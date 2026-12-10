@@ -1,6 +1,9 @@
 use crate::dashboard::LocalInventoryService;
 use crate::scheduler::OperationScheduler;
-use spidergit_domain::{DashboardSnapshot, IpcError, IpcErrorCode, normalize_canonical_key};
+use spidergit_domain::{
+    CloneCandidate, ClonePreview, ClonePreviewRow, CloneRowAction, CloneRowState,
+    DashboardSnapshot, IpcError, IpcErrorCode, normalize_canonical_key,
+};
 use spidergit_git::clone::{ClonePlanError, plan_clone_destinations};
 use spidergit_git::discovery::ScanOptions;
 use spidergit_git::operation::OperationClass;
@@ -475,5 +478,323 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// Folder names Windows refuses, so a repository with one of these names cannot become a folder.
+const RESERVED_NAMES: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// Why a folder name cannot be used, or `None` when it can.
+pub fn folder_name_problem(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Some("The repository name is empty, so there is no folder to create.".to_string());
+    }
+    if trimmed != name {
+        return Some("The folder name starts or ends with a space.".to_string());
+    }
+    if name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        return Some("The repository name is not a single folder name.".to_string());
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
+    if RESERVED_NAMES.contains(&stem.as_str()) {
+        return Some(format!(
+            "'{name}' is a reserved Windows device name and cannot be a folder."
+        ));
+    }
+    if name.ends_with('.') {
+        return Some("Windows drops a trailing dot from folder names.".to_string());
+    }
+    None
+}
+
+/// The `origin` URL recorded in a checkout's config, read without spawning git.
+pub fn origin_url(destination: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(destination.join(".git").join("config")).ok()?;
+    let mut in_origin = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_origin = line.replace(' ', "") == "[remote\"origin\"]";
+            continue;
+        }
+        if in_origin {
+            if let Some(rest) = line.strip_prefix("url") {
+                return Some(
+                    rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace())
+                        .trim()
+                        .to_string(),
+                );
+            }
+        }
+    }
+    None
+}
+
+/// Two remote URLs point at the same repository when they differ only in case, a trailing slash,
+/// or a trailing `.git`.
+pub fn same_remote(a: &str, b: &str) -> bool {
+    fn normalize(url: &str) -> String {
+        let trimmed = url.trim().trim_end_matches('/');
+        let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+        trimmed.to_ascii_lowercase()
+    }
+    normalize(a) == normalize(b)
+}
+
+fn free_folder_name(root: &std::path::Path, base: &str) -> String {
+    for suffix in 2..100 {
+        let candidate = format!("{base}-{suffix}");
+        if !root.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    format!("{base}-copy")
+}
+
+/// The review a person sees before any bytes are written: where each repository would land, what
+/// is already there, and what the default choice does with it.
+pub fn build_clone_preview(
+    root_path: &std::path::Path,
+    root_id: &str,
+    candidates: &[CloneCandidate],
+) -> ClonePreview {
+    let mut rows: Vec<ClonePreviewRow> = Vec::with_capacity(candidates.len());
+    let mut seen: Vec<String> = Vec::new();
+
+    for candidate in candidates {
+        let destination = root_path.join(&candidate.folder_name);
+        let lowered = candidate.folder_name.to_ascii_lowercase();
+        let duplicate = seen.contains(&lowered);
+        seen.push(lowered);
+
+        let (state, action, detail, suggestion) = if let Some(problem) =
+            folder_name_problem(&candidate.folder_name)
+        {
+            (
+                CloneRowState::InvalidName,
+                CloneRowAction::Skip,
+                problem,
+                None,
+            )
+        } else if duplicate {
+            (
+                CloneRowState::DuplicateInBatch,
+                CloneRowAction::Skip,
+                "Another selected repository would use the same folder name.".to_string(),
+                Some(free_folder_name(root_path, &candidate.folder_name)),
+            )
+        } else if destination.exists() {
+            match origin_url(&destination) {
+                Some(url) if same_remote(&url, &candidate.source_url) => (
+                    CloneRowState::AlreadyPresent,
+                    CloneRowAction::Skip,
+                    format!("Already cloned here from {url}."),
+                    None,
+                ),
+                Some(url) => (
+                    CloneRowState::NameCollision,
+                    CloneRowAction::Skip,
+                    format!("A different checkout already sits here (origin {url})."),
+                    Some(free_folder_name(root_path, &candidate.folder_name)),
+                ),
+                None => (
+                    CloneRowState::NameCollision,
+                    CloneRowAction::Skip,
+                    "A folder with this name already exists and is not a clone of this repository."
+                        .to_string(),
+                    Some(free_folder_name(root_path, &candidate.folder_name)),
+                ),
+            }
+        } else {
+            (
+                CloneRowState::New,
+                CloneRowAction::Clone,
+                "New folder; this will clone here.".to_string(),
+                None,
+            )
+        };
+
+        rows.push(ClonePreviewRow {
+            external_id: candidate.external_id.clone(),
+            full_path: candidate.full_path.clone(),
+            folder_name: candidate.folder_name.clone(),
+            destination: destination.to_string_lossy().into_owned(),
+            state,
+            action,
+            detail,
+            suggestion,
+        });
+    }
+
+    let clone_count = rows
+        .iter()
+        .filter(|row| row.action == CloneRowAction::Clone)
+        .count() as u32;
+    let skip_count = rows.len() as u32 - clone_count;
+
+    ClonePreview {
+        destination_root: root_path.to_string_lossy().into_owned(),
+        root_id: root_id.to_string(),
+        rows,
+        clone_count,
+        skip_count,
+    }
+}
+
+impl LocalInventoryService {
+    /// What cloning the selected repositories into `root_id` would do, without writing anything.
+    pub fn preview_clone_batch(
+        &self,
+        root_id: &str,
+        candidates: &[CloneCandidate],
+    ) -> Result<ClonePreview, IpcError> {
+        let root_path: PathBuf = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .query_row(
+                    "SELECT canonical_path FROM root WHERE id = ?1 AND enabled = 1",
+                    [root_id],
+                    |r| Ok(PathBuf::from(r.get::<_, String>(0)?)),
+                )
+                .map_err(|_| {
+                    IpcError::new(
+                        IpcErrorCode::Missing,
+                        "Selected destination root is not registered.",
+                        false,
+                    )
+                })?
+        };
+        Ok(build_clone_preview(&root_path, root_id, candidates))
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    fn candidate(name: &str, url: &str) -> CloneCandidate {
+        CloneCandidate {
+            external_id: format!("id-{name}"),
+            full_path: format!("adham-2002/{name}"),
+            folder_name: name.to_string(),
+            source_url: url.to_string(),
+        }
+    }
+
+    fn temp_root(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "spidergit-clone-preview-{label}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp root");
+        dir
+    }
+
+    fn write_checkout(root: &std::path::Path, name: &str, url: &str) {
+        let dir = root.join(name);
+        std::fs::create_dir_all(dir.join(".git")).expect("checkout");
+        std::fs::write(
+            dir.join(".git").join("config"),
+            format!("[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = {url}\n"),
+        )
+        .expect("config");
+    }
+
+    #[test]
+    fn a_new_repository_is_cloned_and_an_existing_checkout_is_skipped() {
+        let root = temp_root("mix");
+        write_checkout(
+            &root,
+            "SpiderGit",
+            "https://github.com/adham-2002/SpiderGit.git",
+        );
+        let preview = build_clone_preview(
+            &root,
+            "root-1",
+            &[
+                candidate("SpiderGit", "https://github.com/adham-2002/SpiderGit"),
+                candidate("notes", "https://github.com/adham-2002/notes.git"),
+            ],
+        );
+        assert_eq!(preview.rows[0].state, CloneRowState::AlreadyPresent);
+        assert_eq!(preview.rows[0].action, CloneRowAction::Skip);
+        assert_eq!(preview.rows[1].state, CloneRowState::New);
+        assert_eq!(preview.rows[1].action, CloneRowAction::Clone);
+        assert_eq!(preview.clone_count, 1);
+        assert_eq!(preview.skip_count, 1);
+        assert!(preview.rows[1].destination.ends_with("notes"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_folder_from_a_different_remote_is_a_collision_with_a_suggestion() {
+        let root = temp_root("collide");
+        write_checkout(&root, "site", "https://github.com/someone-else/site.git");
+        let preview = build_clone_preview(
+            &root,
+            "root-1",
+            &[candidate("site", "https://github.com/adham-2002/site.git")],
+        );
+        let row = &preview.rows[0];
+        assert_eq!(row.state, CloneRowState::NameCollision);
+        assert_eq!(row.action, CloneRowAction::Skip);
+        assert!(row.detail.contains("someone-else"));
+        assert_eq!(row.suggestion.as_deref(), Some("site-2"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn two_selected_repositories_with_one_name_keep_the_first() {
+        let root = temp_root("dupe");
+        let preview = build_clone_preview(
+            &root,
+            "root-1",
+            &[
+                candidate("site", "https://github.com/adham-2002/site.git"),
+                candidate("site", "https://github.com/other/site.git"),
+            ],
+        );
+        assert_eq!(preview.rows[0].state, CloneRowState::New);
+        assert_eq!(preview.rows[1].state, CloneRowState::DuplicateInBatch);
+        assert_eq!(preview.clone_count, 1);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn an_unusable_name_is_reported_rather_than_cloned() {
+        let root = temp_root("invalid");
+        let preview = build_clone_preview(
+            &root,
+            "root-1",
+            &[
+                candidate("con", "https://github.com/adham-2002/con.git"),
+                candidate("a/b", "https://github.com/adham-2002/a.git"),
+            ],
+        );
+        assert_eq!(preview.rows[0].state, CloneRowState::InvalidName);
+        assert!(preview.rows[0].detail.contains("reserved"));
+        assert_eq!(preview.rows[1].state, CloneRowState::InvalidName);
+        assert_eq!(preview.clone_count, 0);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn remote_urls_match_across_case_slashes_and_the_git_suffix() {
+        assert!(same_remote(
+            "https://github.com/Adham-2002/SpiderGit.git",
+            "https://github.com/adham-2002/spidergit/"
+        ));
+        assert!(!same_remote(
+            "https://github.com/adham-2002/SpiderGit",
+            "https://github.com/adham-2002/notes"
+        ));
     }
 }

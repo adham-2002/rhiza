@@ -1,5 +1,6 @@
 pub mod appearance;
 pub mod batch;
+pub mod clone_preview;
 pub mod commit_review;
 pub mod dashboard;
 pub mod discovery;
@@ -21,6 +22,9 @@ pub use batch::BatchProgress;
 pub use batch::BulkMetadataPatch;
 pub use batch::{
     BatchExecutionReport, BatchItemResult, BulkOperationKind, BulkPreviewRow, BulkRowDisposition,
+};
+pub use clone_preview::{
+    CloneCandidate, ClonePreview, ClonePreviewRow, CloneRowAction, CloneRowState,
 };
 pub use commit_review::CommitPreview;
 pub use dashboard::{
@@ -119,6 +123,11 @@ mod ts_binding_tests {
         assert_binding_matches::<RepoActivitySummary>("RepoActivitySummary.ts");
         assert_binding_matches::<WeeklyActivityReport>("WeeklyActivityReport.ts");
         assert_binding_matches::<CommitPreview>("CommitPreview.ts");
+        assert_binding_matches::<ClonePreview>("ClonePreview.ts");
+        assert_binding_matches::<CloneCandidate>("CloneCandidate.ts");
+        assert_binding_matches::<ClonePreviewRow>("ClonePreviewRow.ts");
+        assert_binding_matches::<CloneRowState>("CloneRowState.ts");
+        assert_binding_matches::<CloneRowAction>("CloneRowAction.ts");
         assert_binding_matches::<BulkOperationKind>("BulkOperationKind.ts");
         assert_binding_matches::<BulkRowDisposition>("BulkRowDisposition.ts");
         assert_binding_matches::<BulkPreviewRow>("BulkPreviewRow.ts");

@@ -137,6 +137,17 @@ pub fn fetch_all_checkouts(
     inventory.fetch_all(&scheduler, &cancel)
 }
 
+/// The review a person sees before a clone writes anything: destination root, where each
+/// repository would land, what is already there, and what the default choice does with it.
+#[tauri::command]
+pub fn preview_repo_clone(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    root_id: String,
+    candidates: Vec<spidergit_domain::CloneCandidate>,
+) -> Result<spidergit_domain::ClonePreview, IpcError> {
+    inventory.preview_clone_batch(&root_id, &candidates)
+}
+
 #[tauri::command]
 pub fn clone_repository(
     inventory: State<'_, Arc<LocalInventoryService>>,

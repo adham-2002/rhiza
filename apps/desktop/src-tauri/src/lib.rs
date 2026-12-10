@@ -59,6 +59,7 @@ pub fn run() {
             commands::dashboard::fetch_item,
             commands::dashboard::fetch_all_checkouts,
             commands::dashboard::clone_repository,
+            commands::dashboard::preview_repo_clone,
             commands::dashboard::initialize_plain_folder,
             commands::dashboard::preview_initialize_plain_folder,
             commands::dashboard::preview_publish,
