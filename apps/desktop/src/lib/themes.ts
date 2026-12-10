@@ -1244,7 +1244,7 @@ export const THEMES: ThemeDefinition[] = [
     tokens: {
       canvas: "rgba(12, 14, 18, 0.0)",
       tint: "#0c0e12",
-      chrome: "rgba(16, 19, 24, 0.12)",
+      chrome: "rgba(10, 12, 18, 0.6)",
       card: "rgba(255, 255, 255, 0.03)",
       table: "rgba(255, 255, 255, 0.04)",
       input: "rgba(255, 255, 255, 0.08)",

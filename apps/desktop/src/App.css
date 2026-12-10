@@ -181,11 +181,11 @@ body,
    through it. The token path alone left cards flat, so the Clear backdrop gets an explicit
    surface here, scoped to the themes that paint a backdrop (data-backdrop="on"). */
 [data-backdrop="on"] .sg-card {
-  background-color: rgba(10, 12, 18, 0.42);
+  background-color: rgba(10, 12, 18, 0.5);
 }
 
 [data-backdrop="on"] .sg-card-interactive:hover {
-  background-color: rgba(14, 17, 24, 0.52);
+  background-color: rgba(14, 17, 24, 0.6);
 }
 
 .sg-card {
