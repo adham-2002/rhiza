@@ -641,6 +641,7 @@ impl LocalInventoryService {
             "commit",
             item_id,
             msg,
+            paths,
             &cfg,
             cancel,
         )?;
@@ -703,6 +704,7 @@ impl LocalInventoryService {
             "commit",
             item_id,
             msg,
+            paths,
             &cfg,
             cancel,
         )?;
@@ -736,6 +738,7 @@ impl LocalInventoryService {
         }
 
         let lock_key = scheduler_lock_key(&registry, item_id);
+        let expected_parent = current_fingerprint.head_oid.clone();
 
         let outcome = scheduler
             .run_action(
@@ -753,12 +756,85 @@ impl LocalInventoryService {
                         }
                     }
 
+                    // Scan the blobs that actually got staged, not just the working-tree bytes
+                    // read moments earlier in `confirm_commit` — closes a TOCTOU window where a
+                    // file changes on disk between that read and this `git add`.
+                    for rel in paths {
+                        let show_out = run_process_bounded(
+                            &git_bin,
+                            &["show".to_string(), format!(":{rel}")],
+                            &checkout_dir,
+                            &cfg,
+                            c,
+                        )?;
+                        if show_out.exit_code == Some(0)
+                            && let Some(hit) =
+                                scan_content_for_secrets(rel, &show_out.stdout).into_iter().next()
+                        {
+                            return Ok(StageCommitResult::SecretInStagedBlob(
+                                rel.clone(),
+                                hit.rule.to_string(),
+                            ));
+                        }
+                    }
+
+                    let staged_tree_out =
+                        run_process_bounded(&git_bin, &["write-tree".to_string()], &checkout_dir, &cfg, c)?;
+                    let staged_tree = String::from_utf8_lossy(&staged_tree_out.stdout)
+                        .trim()
+                        .to_string();
+
                     let commit_args = vec!["commit".to_string(), "-m".to_string(), msg.to_string()];
                     let commit_out =
                         run_process_bounded(&git_bin, &commit_args, &checkout_dir, &cfg, c)?;
                     if commit_out.exit_code != Some(0) {
                         return Ok(StageCommitResult::CommitFailed);
                     }
+
+                    // Verify the resulting tree and parent match what was actually staged and
+                    // what HEAD was right before this commit — catches a hook or a concurrent
+                    // process (e.g. a terminal the user also has open) mutating the index or
+                    // advancing HEAD out from under this commit, neither of which this app's own
+                    // scheduler lock can prevent on its own.
+                    let new_tree_out = run_process_bounded(
+                        &git_bin,
+                        &["rev-parse".to_string(), "HEAD^{tree}".to_string()],
+                        &checkout_dir,
+                        &cfg,
+                        c,
+                    )?;
+                    let new_tree = String::from_utf8_lossy(&new_tree_out.stdout)
+                        .trim()
+                        .to_string();
+                    if new_tree != staged_tree {
+                        return Ok(StageCommitResult::VerificationFailed(format!(
+                            "resulting tree {new_tree} did not match the staged tree {staged_tree}"
+                        )));
+                    }
+                    let parent_out = run_process_bounded(
+                        &git_bin,
+                        &[
+                            "rev-parse".to_string(),
+                            "--verify".to_string(),
+                            "-q".to_string(),
+                            "HEAD^".to_string(),
+                        ],
+                        &checkout_dir,
+                        &cfg,
+                        c,
+                    )?;
+                    let parent_ok = if expected_parent == "unborn" {
+                        parent_out.exit_code != Some(0)
+                    } else {
+                        parent_out.exit_code == Some(0)
+                            && String::from_utf8_lossy(&parent_out.stdout).trim() == expected_parent
+                    };
+                    if !parent_ok {
+                        return Ok(StageCommitResult::VerificationFailed(format!(
+                            "resulting commit's parent did not match the HEAD ({expected_parent}) recorded just before this commit"
+                        )));
+                    }
+
                     Ok(StageCommitResult::Succeeded)
                 },
             )
@@ -772,11 +848,29 @@ impl LocalInventoryService {
                     false,
                 ));
             }
+            StageCommitResult::SecretInStagedBlob(path, rule) => {
+                return Err(IpcError::new(
+                    IpcErrorCode::Denied,
+                    format!(
+                        "Commit blocked by secret review ({rule} in {path}). Remove secret or add to .gitignore."
+                    ),
+                    false,
+                ));
+            }
             StageCommitResult::CommitFailed => {
                 return Err(IpcError::new(
                     IpcErrorCode::InvalidInput,
                     "Git commit did not succeed (ensure staged changes exist and Git user.name/email are set).",
                     false,
+                ));
+            }
+            StageCommitResult::VerificationFailed(reason) => {
+                return Err(IpcError::new(
+                    IpcErrorCode::Internal,
+                    format!(
+                        "Commit succeeded on disk but post-commit verification failed ({reason}). Nothing was reset automatically — inspect the checkout before continuing."
+                    ),
+                    true,
                 ));
             }
             StageCommitResult::Succeeded => {}
@@ -835,6 +929,11 @@ impl LocalInventoryService {
         build_snapshot(&catalog, &ws_id)
     }
 
+    /// Plan 14.3: resolves an explicit source OID, destination ref, and remote (from the
+    /// configured upstream, or the single configured remote if there's no upstream yet) instead
+    /// of relying on a bare `git push` to figure all of that out implicitly. Never forces.
+    /// Verifies the remote ref actually moved to the pushed OID before trusting success, and
+    /// only sets upstream tracking (when there wasn't one already) after that verification.
     pub fn push_current_branch(
         &self,
         item_id: &str,
@@ -870,24 +969,88 @@ impl LocalInventoryService {
             ));
         }
 
+        let target = resolve_push_target(&git_bin, &checkout_dir, &cfg, cancel)?;
+        let dest_ref = format!("refs/heads/{}", target.remote_branch);
+        let refspec = format!("{}:{dest_ref}", target.source_oid);
+
         let lock_key = scheduler_lock_key(&registry, item_id);
+        let remote_for_push = target.remote.clone();
         let out = scheduler
             .run_action(OperationClass::Push, &lock_key, cancel, |c| {
-                run_process_bounded(&git_bin, &["push".to_string()], &checkout_dir, &cfg, c)
+                run_process_bounded(
+                    &git_bin,
+                    &["push".to_string(), remote_for_push.clone(), refspec.clone()],
+                    &checkout_dir,
+                    &cfg,
+                    c,
+                )
             })
             .map_err(|e| e.to_ipc_error())?;
         let generation = self.next_generation();
         let outcome = compute_refresh_outcome(scheduler, &registry, item_id, cancel);
         let mut catalog = self.catalog.lock().expect("catalog lock");
         persist_refresh_outcome(&mut catalog, item_id, generation, outcome);
+        drop(catalog);
+
         if out.exit_code != Some(0) {
+            let old = target.old_remote_oid.as_deref().unwrap_or("none (new ref)");
             return Err(IpcError::new(
                 IpcErrorCode::Unavailable,
-                "Push failed (non-fast-forward, missing upstream, or authentication required).",
+                format!(
+                    "Push to {} ({dest_ref}, old OID {old}) failed (non-fast-forward, missing upstream, or authentication required).",
+                    target.remote_url
+                ),
                 true,
             ));
         }
+
+        // Verify the remote ref actually moved to what we pushed before trusting success or
+        // setting tracking — a reported-successful push is not itself proof the remote agrees.
+        let verify_out = run_process_bounded(
+            &git_bin,
+            &[
+                "ls-remote".to_string(),
+                target.remote.clone(),
+                dest_ref.clone(),
+            ],
+            &checkout_dir,
+            &cfg,
+            cancel,
+        )
+        .map_err(|e| e.to_ipc_error())?;
+        let verified_oid = String::from_utf8_lossy(&verify_out.stdout)
+            .split_whitespace()
+            .next()
+            .map(str::to_string);
+        if verify_out.exit_code != Some(0)
+            || verified_oid.as_deref() != Some(target.source_oid.as_str())
+        {
+            return Err(IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Push reported success locally, but the remote ref could not be verified afterward.",
+                true,
+            ));
+        }
+
+        if !target.had_upstream {
+            let _ = run_process_bounded(
+                &git_bin,
+                &[
+                    "branch".to_string(),
+                    format!(
+                        "--set-upstream-to={}/{}",
+                        target.remote, target.remote_branch
+                    ),
+                    target.local_branch.clone(),
+                ],
+                &checkout_dir,
+                &cfg,
+                cancel,
+            );
+        }
+
         let ws_id = self.current_workspace();
+        let catalog = self.catalog.lock().expect("catalog lock");
         build_snapshot(&catalog, &ws_id)
     }
 
@@ -1230,15 +1393,20 @@ fn message_digest(message: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-/// Snapshots the current HEAD commit (or `"unborn"` if the branch has no commits yet) and the
-/// current index's tree object (via `git write-tree`, which never mutates anything) into a
-/// `WriteReviewFingerprint` so a later `confirm_commit` can detect any change since review.
+/// Snapshots the current HEAD commit (or `"unborn"` if the branch has no commits yet), the
+/// current index's tree object (via `git write-tree`, which never mutates anything), the
+/// configured Git identity, the current branch, and the selected paths' current working-tree
+/// content into a `WriteReviewFingerprint` so a later `confirm_commit` can detect any change
+/// since review — including a selected-but-not-yet-staged file being edited again, which
+/// `index_tree` alone cannot see (it reflects only what's already staged).
+#[allow(clippy::too_many_arguments)]
 fn compute_write_fingerprint(
     git_bin: &Path,
     checkout_dir: &Path,
     operation: &str,
     target_id: &str,
     message: &str,
+    paths: &[String],
     cfg: &RunConfig,
     cancel: &CancelToken,
 ) -> Result<WriteReviewFingerprint, IpcError> {
@@ -1278,13 +1446,83 @@ fn compute_write_fingerprint(
     }
     let index_tree = String::from_utf8_lossy(&tree_out.stdout).trim().to_string();
 
+    let branch_out = run_process_bounded(
+        git_bin,
+        &[
+            "rev-parse".to_string(),
+            "--abbrev-ref".to_string(),
+            "HEAD".to_string(),
+        ],
+        checkout_dir,
+        cfg,
+        cancel,
+    )
+    .map_err(|e| e.to_ipc_error())?;
+    let branch = String::from_utf8_lossy(&branch_out.stdout)
+        .trim()
+        .to_string();
+
+    let name_out = run_process_bounded(
+        git_bin,
+        &[
+            "config".to_string(),
+            "--get".to_string(),
+            "user.name".to_string(),
+        ],
+        checkout_dir,
+        cfg,
+        cancel,
+    )
+    .map_err(|e| e.to_ipc_error())?;
+    let email_out = run_process_bounded(
+        git_bin,
+        &[
+            "config".to_string(),
+            "--get".to_string(),
+            "user.email".to_string(),
+        ],
+        checkout_dir,
+        cfg,
+        cancel,
+    )
+    .map_err(|e| e.to_ipc_error())?;
+    let author_identity = format!(
+        "{} <{}>",
+        String::from_utf8_lossy(&name_out.stdout).trim(),
+        String::from_utf8_lossy(&email_out.stdout).trim()
+    );
+
+    let selected_files_digest = selected_files_digest(checkout_dir, paths);
+
     Ok(WriteReviewFingerprint {
         operation: operation.to_string(),
         target_id: target_id.to_string(),
         head_oid,
         index_tree,
         message_digest: message_digest(message),
+        author_identity,
+        branch,
+        selected_files_digest,
     })
+}
+
+/// A deterministic, non-cryptographic digest of each selected path's *current* working-tree
+/// bytes, sorted by path so input order never affects the result. An unreadable path (deleted,
+/// a directory, permission-denied) hashes as empty content rather than failing the whole
+/// preview/confirm call — `confirm_commit`'s own secret-review read is what actually blocks an
+/// unreadable path from being committed; this digest only needs to detect *change*, not validate
+/// readability.
+fn selected_files_digest(checkout_dir: &Path, paths: &[String]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut sorted: Vec<&String> = paths.iter().collect();
+    sorted.sort();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for rel in sorted {
+        rel.hash(&mut hasher);
+        let bytes = std::fs::read(checkout_dir.join(rel)).unwrap_or_default();
+        bytes.hash(&mut hasher);
+    }
+    format!("{:016x}", hasher.finish())
 }
 
 /// Scans every outgoing commit's own patch for secrets before a push leaves this machine.
@@ -1335,12 +1573,175 @@ pub(crate) fn scan_outgoing_history_for_secrets(
     Ok(findings.into_iter().next())
 }
 
+/// Everything `push_current_branch` needs resolved explicitly before it pushes — plan 14.3's
+/// "resolve exact push URL, old remote OID, source OID and destination ref" — instead of
+/// deferring all of that to a bare `git push`.
+struct PushTarget {
+    remote: String,
+    remote_url: String,
+    remote_branch: String,
+    local_branch: String,
+    source_oid: String,
+    old_remote_oid: Option<String>,
+    had_upstream: bool,
+}
+
+/// Resolves the remote, branch, and OIDs a push is actually about to move, without relying on
+/// `git push`'s own implicit resolution. If there's a configured upstream (`@{u}`), its remote
+/// and remote-tracking branch name are used. Otherwise, falls back to the single configured
+/// remote (mirrors `publish_repository`'s own first-push handling) — if there isn't exactly one,
+/// this fails with a clear message rather than guessing. The old remote OID is resolved via a
+/// real `ls-remote` (not a possibly-stale local tracking ref), which doubles as an early
+/// connectivity/auth check before anything is actually pushed.
+fn resolve_push_target(
+    git_bin: &Path,
+    checkout_dir: &Path,
+    cfg: &RunConfig,
+    cancel: &CancelToken,
+) -> Result<PushTarget, IpcError> {
+    let head_out = run_process_bounded(
+        git_bin,
+        &[
+            "rev-parse".to_string(),
+            "--verify".to_string(),
+            "-q".to_string(),
+            "HEAD".to_string(),
+        ],
+        checkout_dir,
+        cfg,
+        cancel,
+    )
+    .map_err(|e| e.to_ipc_error())?;
+    if head_out.exit_code != Some(0) {
+        return Err(IpcError::new(
+            IpcErrorCode::InvalidInput,
+            "Nothing to push — HEAD has no commits yet.",
+            false,
+        ));
+    }
+    let source_oid = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
+
+    let branch_out = run_process_bounded(
+        git_bin,
+        &[
+            "rev-parse".to_string(),
+            "--abbrev-ref".to_string(),
+            "HEAD".to_string(),
+        ],
+        checkout_dir,
+        cfg,
+        cancel,
+    )
+    .map_err(|e| e.to_ipc_error())?;
+    let local_branch = String::from_utf8_lossy(&branch_out.stdout)
+        .trim()
+        .to_string();
+    if local_branch == "HEAD" {
+        return Err(IpcError::new(
+            IpcErrorCode::InvalidInput,
+            "Cannot push a detached HEAD; check out a branch first.",
+            false,
+        ));
+    }
+
+    let upstream_out = run_process_bounded(
+        git_bin,
+        &[
+            "rev-parse".to_string(),
+            "--abbrev-ref".to_string(),
+            "--symbolic-full-name".to_string(),
+            "@{u}".to_string(),
+        ],
+        checkout_dir,
+        cfg,
+        cancel,
+    )
+    .map_err(|e| e.to_ipc_error())?;
+    let (remote, remote_branch, had_upstream) = if upstream_out.exit_code == Some(0) {
+        let upstream = String::from_utf8_lossy(&upstream_out.stdout)
+            .trim()
+            .to_string();
+        match upstream.split_once('/') {
+            Some((r, b)) => (r.to_string(), b.to_string(), true),
+            None => (upstream, local_branch.clone(), true),
+        }
+    } else {
+        let remotes_out =
+            run_process_bounded(git_bin, &["remote".to_string()], checkout_dir, cfg, cancel)
+                .map_err(|e| e.to_ipc_error())?;
+        let remotes: Vec<String> = String::from_utf8_lossy(&remotes_out.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if remotes.len() != 1 {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "No upstream is configured and there isn't exactly one remote to infer it from; set an upstream manually first.",
+                false,
+            ));
+        }
+        (remotes[0].clone(), local_branch.clone(), false)
+    };
+
+    let url_out = run_process_bounded(
+        git_bin,
+        &["remote".to_string(), "get-url".to_string(), remote.clone()],
+        checkout_dir,
+        cfg,
+        cancel,
+    )
+    .map_err(|e| e.to_ipc_error())?;
+    let remote_url = String::from_utf8_lossy(&url_out.stdout).trim().to_string();
+
+    let ls_out = run_process_bounded(
+        git_bin,
+        &[
+            "ls-remote".to_string(),
+            remote.clone(),
+            format!("refs/heads/{remote_branch}"),
+        ],
+        checkout_dir,
+        cfg,
+        cancel,
+    )
+    .map_err(|e| e.to_ipc_error())?;
+    if ls_out.exit_code != Some(0) {
+        return Err(IpcError::new(
+            IpcErrorCode::Unavailable,
+            "Could not reach the remote to resolve its current state before pushing.",
+            true,
+        ));
+    }
+    let old_remote_oid = String::from_utf8_lossy(&ls_out.stdout)
+        .split_whitespace()
+        .next()
+        .map(str::to_string);
+
+    Ok(PushTarget {
+        remote,
+        remote_url,
+        remote_branch,
+        local_branch,
+        source_oid,
+        old_remote_oid,
+        had_upstream,
+    })
+}
+
 /// Result of a `git add` + `git commit` attempt, reported outside the scheduler closure so the
 /// exact `IpcError` (distinct messages for a staging failure vs. a commit failure) can be chosen
 /// by the caller rather than encoded into `RunError`.
 enum StageCommitResult {
     AddFailed,
+    /// A secret found in the actually-staged blob content for (path, rule) — distinct from the
+    /// pre-stage working-tree scan in `confirm_commit` itself, which reads moments earlier and
+    /// so cannot see a change that happens between that read and `git add`.
+    SecretInStagedBlob(String, String),
     CommitFailed,
+    /// The commit succeeded, but its resulting tree or parent didn't match what was actually
+    /// staged / what HEAD was recorded as just before committing.
+    VerificationFailed(String),
     Succeeded,
 }
 
@@ -2632,6 +3033,134 @@ mod tests {
     }
 
     #[test]
+    fn confirm_commit_rejects_a_stale_review_when_a_selected_unstaged_file_is_edited_again() {
+        // 14.2's "bind ... selected file fingerprints": `index_tree` alone can't see this, since
+        // `new.txt` isn't staged yet at preview time — only `selected_files_digest` can.
+        let root = temp_dir("review-edited-selection");
+        let (service, item_id) = setup_single_checkout_service(&root);
+        std::fs::write(root.join("new.txt"), "content\n").expect("write new file");
+
+        let review_store = ReviewStore::default();
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+
+        let preview = service
+            .preview_commit(
+                &item_id,
+                &["new.txt".to_string()],
+                "add new file",
+                &review_store,
+                &scheduler,
+                &cancel,
+            )
+            .expect("preview succeeds");
+
+        // Edited again after preview, before confirm — HEAD and the index are both untouched, so
+        // only the per-file digest can catch this.
+        std::fs::write(root.join("new.txt"), "edited content\n").expect("edit after preview");
+
+        let err = service
+            .confirm_commit(
+                &item_id,
+                &preview.review_id,
+                &["new.txt".to_string()],
+                "add new file",
+                &review_store,
+                &scheduler,
+                &cancel,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::StaleReview);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn confirm_commit_rejects_a_stale_review_when_git_identity_changes() {
+        // 14.2's "bind author ...": a change of configured Git identity between preview and
+        // confirm would otherwise silently change who the resulting commit is authored as.
+        let root = temp_dir("review-identity-change");
+        let (service, item_id) = setup_single_checkout_service(&root);
+        std::fs::write(root.join("new.txt"), "content\n").expect("write new file");
+
+        let review_store = ReviewStore::default();
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+
+        let preview = service
+            .preview_commit(
+                &item_id,
+                &["new.txt".to_string()],
+                "add new file",
+                &review_store,
+                &scheduler,
+                &cancel,
+            )
+            .expect("preview succeeds");
+
+        run_git_in(
+            &root,
+            &["config", "user.email", "someone-else@example.invalid"],
+        );
+
+        let err = service
+            .confirm_commit(
+                &item_id,
+                &preview.review_id,
+                &["new.txt".to_string()],
+                "add new file",
+                &review_store,
+                &scheduler,
+                &cancel,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::StaleReview);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn confirm_commit_rejects_a_stale_review_when_the_branch_is_renamed() {
+        // 14.2's "bind ... branch": `git branch -m` renames the current branch without moving
+        // HEAD at all, so `head_oid` alone would miss it.
+        let root = temp_dir("review-branch-rename");
+        let (service, item_id) = setup_single_checkout_service(&root);
+        std::fs::write(root.join("new.txt"), "content\n").expect("write new file");
+
+        let review_store = ReviewStore::default();
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+
+        let preview = service
+            .preview_commit(
+                &item_id,
+                &["new.txt".to_string()],
+                "add new file",
+                &review_store,
+                &scheduler,
+                &cancel,
+            )
+            .expect("preview succeeds");
+
+        run_git_in(&root, &["branch", "-m", "renamed-branch"]);
+
+        let err = service
+            .confirm_commit(
+                &item_id,
+                &preview.review_id,
+                &["new.txt".to_string()],
+                "add new file",
+                &review_store,
+                &scheduler,
+                &cancel,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::StaleReview);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn push_history_scan_catches_a_secret_introduced_then_removed_in_a_later_commit() {
         // Matches plan 14.3's named scenario exactly: a secret in an early outgoing commit,
         // removed in the next. A plain `git diff` of the net range would show no change for
@@ -2658,5 +3187,171 @@ mod tests {
         assert_eq!(finding.rule, "github_pat");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn init_bare_remote(path: &Path) {
+        let st = Command::new("git")
+            .args(["init", "--bare", "-b", "main"])
+            .arg(path)
+            .status()
+            .expect("git init --bare");
+        assert!(st.success(), "git init --bare failed");
+    }
+
+    fn bare_ref_oid(bare: &Path, branch: &str) -> Option<String> {
+        let out = Command::new("git")
+            .args([
+                "--git-dir".to_string(),
+                bare.to_string_lossy().into_owned(),
+                "rev-parse".to_string(),
+                "--verify".to_string(),
+                "-q".to_string(),
+                format!("refs/heads/{branch}"),
+            ])
+            .output()
+            .expect("git rev-parse on bare remote");
+        if !out.status.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    #[test]
+    fn push_current_branch_resolves_explicit_target_and_verifies_remote_after_success() {
+        // 14.3's "resolve exact push URL, old remote OID, source OID and destination ref" and
+        // "verify remote ... on success" — the common case where an upstream is already set.
+        let base = temp_dir("push-explicit-target");
+        let root = base.join("work");
+        init_repo_with_one_commit(&root);
+        let bare = base.join("remote.git");
+        init_bare_remote(&bare);
+        run_git_in(&root, &["remote", "add", "origin", &bare.to_string_lossy()]);
+        run_git_in(&root, &["push", "-u", "origin", "main"]);
+
+        std::fs::write(root.join("second.txt"), "more\n").expect("write second file");
+        run_git_in(&root, &["add", "second.txt"]);
+        run_git_in(&root, &["commit", "-m", "second commit"]);
+
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let item_id = {
+            let catalog = service.catalog.lock().expect("catalog lock");
+            let ws_id = service.current_workspace();
+            let root_id = catalog
+                .register_root(
+                    &ws_id,
+                    &root.to_string_lossy(),
+                    &root.to_string_lossy(),
+                    "fixture-key",
+                    3,
+                )
+                .expect("register root");
+            catalog
+                .upsert_local_item(
+                    &root_id,
+                    None,
+                    &root.to_string_lossy(),
+                    &root.to_string_lossy(),
+                    None,
+                    LocalItemKind::Checkout,
+                    TrustState::Trusted,
+                    1,
+                )
+                .expect("register item")
+        };
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+        service
+            .push_current_branch(&item_id, &scheduler, &cancel)
+            .expect("push succeeds");
+
+        let local_head = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&root)
+            .output()
+            .expect("rev-parse HEAD");
+        let local_head_oid = String::from_utf8_lossy(&local_head.stdout)
+            .trim()
+            .to_string();
+        assert_eq!(
+            bare_ref_oid(&bare, "main"),
+            Some(local_head_oid),
+            "the remote's main ref must actually have moved to the pushed commit"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn push_current_branch_sets_tracking_after_a_successful_first_publication() {
+        // 14.3's "set tracking only on success" for the no-upstream-yet case: a remote was added
+        // manually (not via `publish_repository`'s own `-u` push), so there's no upstream
+        // configured — the single-remote fallback must still find it, push, and only then set
+        // tracking.
+        let base = temp_dir("push-first-publish");
+        let root = base.join("work");
+        init_repo_with_one_commit(&root);
+        let bare = base.join("remote.git");
+        init_bare_remote(&bare);
+        run_git_in(&root, &["remote", "add", "origin", &bare.to_string_lossy()]);
+
+        let upstream_before = Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+            .current_dir(&root)
+            .output()
+            .expect("check upstream before");
+        assert!(
+            !upstream_before.status.success(),
+            "no upstream should be configured yet"
+        );
+
+        let service = LocalInventoryService::open_in_memory().expect("open service");
+        let item_id = {
+            let catalog = service.catalog.lock().expect("catalog lock");
+            let ws_id = service.current_workspace();
+            let root_id = catalog
+                .register_root(
+                    &ws_id,
+                    &root.to_string_lossy(),
+                    &root.to_string_lossy(),
+                    "fixture-key",
+                    3,
+                )
+                .expect("register root");
+            catalog
+                .upsert_local_item(
+                    &root_id,
+                    None,
+                    &root.to_string_lossy(),
+                    &root.to_string_lossy(),
+                    None,
+                    LocalItemKind::Checkout,
+                    TrustState::Trusted,
+                    1,
+                )
+                .expect("register item")
+        };
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+        service
+            .push_current_branch(&item_id, &scheduler, &cancel)
+            .expect("first-publication push succeeds");
+
+        let upstream_after = Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+            .current_dir(&root)
+            .output()
+            .expect("check upstream after");
+        assert!(
+            upstream_after.status.success(),
+            "tracking must be set after a successful first-publication push"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&upstream_after.stdout).trim(),
+            "origin/main"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -10,6 +10,19 @@ pub struct WriteReviewFingerprint {
     pub head_oid: String,
     pub index_tree: String,
     pub message_digest: String,
+    /// `user.name`/`user.email` as configured at preview time — changing Git identity between
+    /// preview and confirm invalidates the review, since the eventual commit's author would
+    /// otherwise silently differ from what was reviewed.
+    pub author_identity: String,
+    /// The current branch name (`--abbrev-ref HEAD`) at preview time — catches a branch rename
+    /// that doesn't itself move `HEAD` (e.g. `git branch -m`), which `head_oid` alone would miss.
+    pub branch: String,
+    /// A digest of each selected path's *current working-tree content* at preview time. Unlike
+    /// `index_tree` (a snapshot of the already-staged index, which says nothing about a selected
+    /// file that hasn't been staged yet), this catches a selected file being edited again between
+    /// preview and confirm — otherwise the new content would be silently committed as if it had
+    /// been reviewed.
+    pub selected_files_digest: String,
 }
 
 struct StoredReview {
@@ -84,6 +97,9 @@ mod tests {
             head_oid: "aaa".into(),
             index_tree: "bbb".into(),
             message_digest: "ccc".into(),
+            author_identity: "Fixture <fixture@example.invalid>".into(),
+            branch: "main".into(),
+            selected_files_digest: "ddd".into(),
         };
         store.issue("rev-1".into(), fp.clone(), Duration::from_secs(60));
 
