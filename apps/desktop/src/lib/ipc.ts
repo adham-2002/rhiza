@@ -6,6 +6,8 @@ import type { BatchProgress } from "./bindings/BatchProgress";
 import type { BulkMetadataPatch } from "./bindings/BulkMetadataPatch";
 import type { PushPreview } from "./bindings/PushPreview";
 import type { ProviderAccountIdentity } from "./bindings/ProviderAccountIdentity";
+import type { CloneCandidate } from "./bindings/CloneCandidate";
+import type { ClonePreview } from "./bindings/ClonePreview";
 import type { BulkOperationKind } from "./bindings/BulkOperationKind";
 import type { BulkPreviewRow } from "./bindings/BulkPreviewRow";
 import type { CheckoutDetail } from "./bindings/CheckoutDetail";
@@ -50,6 +52,11 @@ export type { BackgroundSource } from "./bindings/BackgroundSource";
 export type { ManifestKind } from "./bindings/ManifestKind";
 export type { ProviderAccountSummary } from "./bindings/ProviderAccountSummary";
 export type { ProviderAccountIdentity } from "./bindings/ProviderAccountIdentity";
+export type { CloneCandidate } from "./bindings/CloneCandidate";
+export type { ClonePreview } from "./bindings/ClonePreview";
+export type { ClonePreviewRow } from "./bindings/ClonePreviewRow";
+export type { CloneRowState } from "./bindings/CloneRowState";
+export type { CloneRowAction } from "./bindings/CloneRowAction";
 export type { ProviderKind } from "./bindings/ProviderKind";
 export type { RemoteEntry } from "./bindings/RemoteEntry";
 export type { RepoActivitySummary } from "./bindings/RepoActivitySummary";
@@ -296,6 +303,14 @@ export function fetchAllCheckouts(): Promise<DashboardSnapshot> {
 
 /** Clones `sourceUrl` into a new folder named `folderName` under the registered root `rootId`.
  * Called from `ClonePickerModal` (the "Clone…" toolbar button). */
+/** Where a batch of repositories would land, and what the default choice does with each. Writes nothing. */
+export function previewRepoClone(
+  rootId: string,
+  candidates: CloneCandidate[],
+): Promise<ClonePreview> {
+  return invokeTyped<ClonePreview>("preview_repo_clone", { rootId, candidates });
+}
+
 export function cloneRepository(
   rootId: string,
   folderName: string,
@@ -553,7 +568,9 @@ export async function pickImageFile(): Promise<string | null> {
       directory: false,
       multiple: false,
       title: "Choose a background image",
-      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] }],
+      filters: [
+        { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] },
+      ],
     });
     return typeof selected === "string" ? selected : null;
   } catch {

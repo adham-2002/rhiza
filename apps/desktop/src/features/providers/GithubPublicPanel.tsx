@@ -1,11 +1,15 @@
 import { useMemo, useState } from "react";
 import { Globe, Search } from "lucide-react";
 import {
+  cloneRepository,
   getGithubPublicAvatar,
   listGithubPublicRepos,
+  previewRepoClone,
   probeGithubPublic,
+  type ClonePreview,
   type GithubPublicAccount,
   type GithubPublicRepo,
+  type RootSummary,
 } from "../../lib/ipc";
 
 function messageOf(error: unknown): string {
@@ -23,13 +27,28 @@ function formatUpdated(updatedAt: string | null): string {
   return updatedAt.slice(0, 10);
 }
 
+/** What happened to one row once the clone started. */
+interface RowRun {
+  state: "pending" | "cloning" | "done" | "failed" | "skipped";
+  message?: string;
+}
+
+const STATE_LABEL: Record<string, string> = {
+  new: "Will clone",
+  alreadyPresent: "Already here",
+  nameCollision: "Name taken",
+  invalidName: "Bad name",
+  duplicateInBatch: "Duplicate",
+};
+
 /**
- * The no-token GitHub path: name an account, see its public repositories.
+ * The no-token GitHub path: name an account, see its public repositories, and review a clone
+ * before anything is written.
  *
- * Selection here only marks rows. Nothing is cloned from this panel and nothing is written to
- * GitHub, so checking a box can never start work on its own.
+ * Selection only marks rows. The review is a separate step that names the destination root, says
+ * what already sits at each destination, and only clones the rows it says it will clone.
  */
-export function GithubPublicPanel() {
+export function GithubPublicPanel({ roots }: { roots: RootSummary[] }) {
   const [login, setLogin] = useState("");
   const [account, setAccount] = useState<GithubPublicAccount | null>(null);
   const [avatar, setAvatar] = useState<string | null>(null);
@@ -41,6 +60,10 @@ export function GithubPublicPanel() {
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rootId, setRootId] = useState("");
+  const [review, setReview] = useState<ClonePreview | null>(null);
+  const [runs, setRuns] = useState<Record<string, RowRun>>({});
+  const [cloning, setCloning] = useState(false);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -54,9 +77,14 @@ export function GithubPublicPanel() {
     });
   }, [repos, query, visibility]);
 
-  const selectedIds = useMemo(() => Object.keys(selected).filter((id) => selected[id]), [selected]);
+  const selectedIds = useMemo(
+    () => Object.keys(selected).filter((id) => selected[id]),
+    [selected],
+  );
   const allVisibleSelected =
     visible.length > 0 && visible.every((repo) => selected[repo.externalId]);
+
+  const effectiveRootId = rootId || roots[0]?.id || "";
 
   async function lookup() {
     const name = login.trim();
@@ -66,24 +94,21 @@ export function GithubPublicPanel() {
     }
     setBusy(true);
     setError(null);
-    setAccount(null);
-    setAvatar(null);
-    setRepos([]);
-    setSelected({});
     try {
-      const resolved = await probeGithubPublic(name);
-      setAccount(resolved);
-      const page = await listGithubPublicRepos(resolved.login, null);
+      const found = await probeGithubPublic(name);
+      setAccount(found);
+      setAvatar(await getGithubPublicAvatar(found.login));
+      const page = await listGithubPublicRepos(found.login, null);
       setRepos(page.repos);
       setCursor(page.nextCursor);
       setComplete(page.complete);
-      try {
-        setAvatar(await getGithubPublicAvatar(resolved.login));
-      } catch {
-        setAvatar(null);
-      }
+      setSelected({});
+      setReview(null);
+      setRuns({});
     } catch (e) {
       setError(messageOf(e));
+      setAccount(null);
+      setRepos([]);
     } finally {
       setBusy(false);
     }
@@ -106,76 +131,129 @@ export function GithubPublicPanel() {
 
   function toggleAll() {
     const next = { ...selected };
-    for (const repo of visible) {
-      next[repo.externalId] = !allVisibleSelected;
-    }
+    const shouldSelect = !allVisibleSelected;
+    for (const repo of visible) next[repo.externalId] = shouldSelect;
     setSelected(next);
+    setReview(null);
+    setRuns({});
+  }
+
+  async function startReview() {
+    if (selectedIds.length === 0) return;
+    if (!effectiveRootId) {
+      setError("Register a destination root first, in Folders.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const chosen = repos.filter((repo) => selected[repo.externalId]);
+      const preview = await previewRepoClone(
+        effectiveRootId,
+        chosen.map((repo) => ({
+          externalId: repo.externalId,
+          fullPath: repo.fullPath,
+          folderName: repo.name,
+          sourceUrl: repo.httpsCloneUrl,
+        })),
+      );
+      setReview(preview);
+      setRuns({});
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runClones() {
+    if (!review) return;
+    setCloning(true);
+    setError(null);
+    const targets = review.rows.filter((row) => row.action === "clone");
+    setRuns(
+      Object.fromEntries(review.rows.map((row) => [row.externalId, { state: "pending" as const }])),
+    );
+    for (const row of targets) {
+      setRuns((prev) => ({ ...prev, [row.externalId]: { state: "cloning" } }));
+      try {
+        await cloneRepository(review.rootId, row.folderName, repoUrlFor(row.externalId));
+        setRuns((prev) => ({
+          ...prev,
+          [row.externalId]: { state: "done", message: `Cloned into ${row.destination}` },
+        }));
+      } catch (e) {
+        setRuns((prev) => ({
+          ...prev,
+          [row.externalId]: { state: "failed", message: messageOf(e) },
+        }));
+      }
+    }
+    setRuns((prev) =>
+      Object.fromEntries(
+        Object.entries(prev).map(([id, run]) => [id, run.state === "pending" ? { state: "skipped" as const, message: "Skipped by the review." } : run]),
+      ),
+    );
+    setCloning(false);
+  }
+
+  function repoUrlFor(externalId: string): string {
+    return repos.find((repo) => repo.externalId === externalId)?.httpsCloneUrl ?? "";
   }
 
   return (
-    <section className="space-y-4 rounded-lg border sg-border sg-card p-5">
-      <div>
-        <h3 className="text-sm font-semibold sg-text-strong">Browse a GitHub account</h3>
-        <p className="mt-1 text-xs sg-text-muted">
-          No token needed: enter a username to see that account&apos;s public repositories. Private
-          repositories need a connected account above.
-        </p>
-      </div>
+    <section className="rounded-lg border sg-border sg-card p-5">
+      <h3 className="text-sm font-semibold sg-text-strong">Browse a GitHub account</h3>
+      <p className="mt-1 text-xs sg-text-muted">
+        No token needed: enter a username to see that account&apos;s public repositories. Private
+        repositories need a connected account above.
+      </p>
 
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void lookup();
-        }}
-        className="flex flex-wrap items-end gap-2"
-      >
-        <div className="min-w-[220px] flex-1">
+      <div className="mt-3 flex flex-wrap items-end gap-2">
+        <div className="min-w-[240px] flex-1">
           <label className="mb-1 block text-xs sg-text-muted">GitHub username</label>
           <input
             value={login}
             onChange={(e) => setLogin(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void lookup();
+            }}
             placeholder="e.g. adham-2002"
             className="sg-input w-full rounded-md border px-3 py-1.5 text-xs focus:outline-none"
           />
         </div>
         <button
-          type="submit"
+          type="button"
+          onClick={() => void lookup()}
           disabled={busy}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md sg-btn-primary px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60"
+          className="cursor-pointer rounded-md sg-btn-primary px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60"
         >
-          <Globe className="h-3.5 w-3.5" />
+          <Globe className="mr-1 inline h-3.5 w-3.5" />
           {busy ? "Looking up…" : "Look up"}
         </button>
-      </form>
+      </div>
 
-      {error ? <p className="text-xs text-red-500 dark:text-red-300">{error}</p> : null}
-
-      {account ? (
-        <div className="flex items-center gap-3 rounded-md border sg-border sg-canvas px-3.5 py-2.5">
-          {avatar ? (
-            <img
-              src={avatar}
-              alt=""
-              className="h-9 w-9 rounded-full border sg-border object-cover"
-            />
-          ) : (
-            <span className="flex h-9 w-9 items-center justify-center rounded-full border sg-border text-xs font-semibold sg-text-muted">
-              {account.login.slice(0, 2).toUpperCase()}
-            </span>
-          )}
-          <div>
-            <p className="text-sm font-semibold sg-text-strong">{account.displayName}</p>
-            <p className="font-mono-tabular text-[11px] sg-text-muted">@{account.login}</p>
-          </div>
-          <span className="ml-auto rounded border sg-border-strong px-2 py-0.5 text-[10px] uppercase tracking-wide sg-text-faint">
-            public only
-          </span>
-        </div>
+      {error ? (
+        <p className="mt-2 rounded border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+          {error}
+        </p>
       ) : null}
 
       {account ? (
         <>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="mt-4 flex items-center gap-3 rounded-md border sg-border sg-canvas px-3.5 py-2.5">
+            {avatar ? (
+              <img src={avatar} alt="" className="h-9 w-9 rounded-full border sg-border" />
+            ) : null}
+            <div>
+              <p className="text-xs font-semibold sg-text-strong">{account.displayName}</p>
+              <p className="font-mono-tabular text-[11px] sg-text-muted">
+                @{account.login} · public repositories only
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
             <div className="relative min-w-[220px] flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 sg-text-faint" />
               <input
@@ -228,12 +306,14 @@ export function GithubPublicPanel() {
                         type="checkbox"
                         aria-label={`Select ${repo.fullPath}`}
                         checked={Boolean(selected[repo.externalId])}
-                        onChange={(e) =>
+                        onChange={(e) => {
                           setSelected((prev) => ({
                             ...prev,
                             [repo.externalId]: e.currentTarget.checked,
-                          }))
-                        }
+                          }));
+                          setReview(null);
+                          setRuns({});
+                        }}
                       />
                     </td>
                     <td className="px-2 py-1.5">
@@ -266,22 +346,119 @@ export function GithubPublicPanel() {
             </table>
           </div>
 
-          <div className="flex items-center justify-between">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <p className="text-[11px] sg-text-faint">
               Selecting only marks rows. Nothing is cloned and nothing is sent to GitHub from this
               panel.
             </p>
-            {!complete && cursor ? (
+            <div className="flex items-center gap-2">
+              {!complete && cursor ? (
+                <button
+                  type="button"
+                  onClick={() => void loadMore()}
+                  disabled={busy}
+                  className="cursor-pointer rounded border sg-border-strong px-2.5 py-1 text-xs sg-text-muted disabled:opacity-60"
+                >
+                  Load more
+                </button>
+              ) : null}
+              <select
+                aria-label="Destination root"
+                value={effectiveRootId}
+                onChange={(e) => {
+                  setRootId(e.currentTarget.value);
+                  setReview(null);
+                  setRuns({});
+                }}
+                className="sg-input rounded-md border px-2.5 py-1.5 text-xs focus:outline-none"
+              >
+                {roots.map((root) => (
+                  <option key={root.id} value={root.id}>
+                    {root.displayPath}
+                  </option>
+                ))}
+              </select>
               <button
                 type="button"
-                onClick={() => void loadMore()}
-                disabled={busy}
-                className="cursor-pointer rounded border sg-border-strong px-2.5 py-1 text-xs sg-text-muted disabled:opacity-60"
+                onClick={() => void startReview()}
+                disabled={busy || selectedIds.length === 0}
+                className="cursor-pointer rounded-md sg-btn-primary px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60"
               >
-                Load more
+                Review {selectedIds.length} selected
               </button>
-            ) : null}
+            </div>
           </div>
+
+          {review ? (
+            <div className="mt-4 rounded-md border sg-border sg-canvas p-3.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h4 className="text-xs font-semibold sg-text-strong">Review before cloning</h4>
+                <p className="font-mono-tabular text-[11px] sg-text-muted">{review.destinationRoot}</p>
+              </div>
+              <p className="mt-1 text-[11px] sg-text-muted">
+                {review.cloneCount} will clone, {review.skipCount} will be skipped. Nothing has been
+                written yet.
+              </p>
+              <ul className="mt-2 divide-y divide-[var(--sg-border)]">
+                {review.rows.map((row) => {
+                  const run = runs[row.externalId];
+                  const label = run
+                    ? run.state === "cloning"
+                      ? "Cloning…"
+                      : run.state === "done"
+                        ? "Cloned"
+                        : run.state === "failed"
+                          ? "Failed"
+                          : run.state === "skipped"
+                            ? "Skipped"
+                            : "Waiting"
+                    : STATE_LABEL[row.state] ?? row.state;
+                  return (
+                    <li key={row.externalId} className="flex items-start justify-between gap-3 py-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold sg-text-strong">
+                          {row.folderName}
+                          <span className="ml-2 font-mono-tabular text-[10px] font-normal sg-text-faint">
+                            {row.fullPath}
+                          </span>
+                        </p>
+                        <p className="truncate font-mono-tabular text-[11px] sg-text-muted">
+                          {row.destination}
+                        </p>
+                        <p
+                          className={`text-[11px] ${run?.state === "failed" ? "text-red-300" : "sg-text-muted"}`}
+                        >
+                          {run?.message ?? row.detail}
+                          {row.suggestion && !run ? ` Try "${row.suggestion}".` : ""}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] ${
+                          run?.state === "failed"
+                            ? "border-red-500/40 text-red-300"
+                            : run?.state === "done"
+                              ? "border-emerald-500/40 text-emerald-300"
+                              : "sg-border sg-text-muted"
+                        }`}
+                      >
+                        {label}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+              <div className="mt-2 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => void runClones()}
+                  disabled={cloning || review.cloneCount === 0}
+                  className="cursor-pointer rounded-md sg-btn-primary px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60"
+                >
+                  {cloning ? "Cloning…" : `Clone ${review.cloneCount}`}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </>
       ) : null}
     </section>
