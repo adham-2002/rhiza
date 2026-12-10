@@ -263,8 +263,7 @@ export function fetchAllCheckouts(): Promise<DashboardSnapshot> {
 }
 
 /** Clones `sourceUrl` into a new folder named `folderName` under the registered root `rootId`.
- * No UI calls this yet — a clone entry point (destination picker, URL input, progress) is a
- * separate UI design task; this makes the capability real and callable. */
+ * Called from `ClonePickerModal` (the "Clone…" toolbar button). */
 export function cloneRepository(
   rootId: string,
   folderName: string,

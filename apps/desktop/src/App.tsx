@@ -59,6 +59,7 @@ import {
 import {
   cancelJob,
   checkHealth,
+  cloneRepository,
   confirmCommit,
   connectProviderAccount,
   createWorkspace,
@@ -92,6 +93,7 @@ import { LauncherSettingsPanel } from "./features/settings/LauncherSettingsPanel
 import { ActivityView } from "./features/activity/ActivityView.tsx";
 import { SearchView } from "./features/search/SearchView.tsx";
 import { QuickSwitcher } from "./features/switcher/QuickSwitcher.tsx";
+import { ClonePickerModal } from "./features/clone/ClonePickerModal.tsx";
 import "./App.css";
 
 export interface AppProps {
@@ -341,6 +343,8 @@ function AppContent({
   // Workspace switcher popover & Quick Switcher modal state
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [cloneModalOpen, setCloneModalOpen] = useState(false);
+  const [cloneBusy, setCloneBusy] = useState(false);
   const [newWsName, setNewWsName] = useState("");
   const [newWsEmail, setNewWsEmail] = useState("");
 
@@ -668,6 +672,26 @@ function AppContent({
       if (mountedRef.current) setActionError(normalizeIpcError(err));
     } finally {
       if (mountedRef.current) setBusyAction(null);
+    }
+  }
+
+  async function handleClone(rootId: string, folderName: string, sourceUrl: string) {
+    setCloneBusy(true);
+    try {
+      const updated = await cloneRepository(rootId, folderName, sourceUrl);
+      if (mountedRef.current) {
+        queryClient.setQueryData(["dashboardSnapshot"], updated);
+        setUpdatedLabel(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+        setActionNotice(`Cloned "${folderName}".`);
+        setTimeout(() => {
+          if (mountedRef.current) setActionNotice(null);
+        }, 3000);
+      }
+      setCloneModalOpen(false);
+    } catch (err) {
+      throw new Error(normalizeIpcError(err).safeMessage);
+    } finally {
+      if (mountedRef.current) setCloneBusy(false);
     }
   }
 
@@ -1598,6 +1622,16 @@ function AppContent({
                       Stop
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => setCloneModalOpen(true)}
+                    className="sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:opacity-60"
+                  >
+                    <GitBranch className="h-3.5 w-3.5" />
+                    Clone…
+                  </button>
 
                   <button
                     type="button"
@@ -2916,6 +2950,15 @@ function AppContent({
           void runMutation("Fetching…", () => fetchItem(id));
         }}
       />
+
+      {cloneModalOpen && (
+        <ClonePickerModal
+          roots={snapshot.roots}
+          busy={cloneBusy}
+          onClone={handleClone}
+          onClose={() => setCloneModalOpen(false)}
+        />
+      )}
 
       {/* Bottom Status Bar */}
       <footer className="font-mono-tabular sg-chrome sg-border sg-text-faint flex h-7 shrink-0 items-center justify-between border-t px-4 text-[11px]">

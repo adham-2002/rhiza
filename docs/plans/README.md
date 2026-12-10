@@ -42,6 +42,7 @@ the code path the app actually runs. See each plan's `docs/evidence/NN.md` for t
 | ☑ | [30 · Configurable launchers](30-configurable-launchers.md) | [06](06-dashboard.md) | Sub-project E1. IDE, terminal, and file-explorer launcher commands are user-configurable templates (not hardcoded to `code.cmd`), validated and persisted device-wide, with a settings UI. |
 | ☑ | [31 · Sub-project E overview](31-ui-wiring-overview.md) | [26](26-clone-execution.md) · [27](27-publish-orchestration.md) · [28](28-batch-execution.md) · [29](29-search-execution.md) | Design and decomposition only: four new UI surfaces (search, clone, publish, batch) over already-complete backends, each its own plan (32-35). |
 | ⚠ | [32 · Search panel](32-search-panel.md) | [31](31-ui-wiring-overview.md) | New "Search" nav tab wired to the real `search_code` backend. Automated gates pass; live manual exercise through the Tauri shell was not performed (see evidence). |
+| ⚠ | [33 · Clone picker](33-clone-picker.md) | [31](31-ui-wiring-overview.md) | "Clone…" toolbar button and modal wired to the real `clone_repository` backend, with unit tests. Automated gates pass; live manual exercise through the Tauri shell was not performed (see evidence). |
 
 ## Working builds
 
