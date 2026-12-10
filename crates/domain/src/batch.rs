@@ -35,6 +35,27 @@ pub struct BulkTargetInput {
 pub struct BulkPreviewRow {
     pub checkout_id: String,
     pub disposition: BulkRowDisposition,
+    /// What this row would change, in the user's own terms, so a confirmation can show the change
+    /// before it happens. `None` for operations whose effect is the operation itself.
+    pub detail: Option<String>,
+}
+
+/// What a bulk metadata assignment should write, field by field. `Some` assigns that value to
+/// every selected item; `None` leaves the field as it is, the way an empty form field means "don't
+/// change". Both fields are the ones the per-item inspector already edits, so bulk assignment adds
+/// no new concept: a note and a pin, and both are reversible by assigning them again.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct BulkMetadataPatch {
+    pub note: Option<String>,
+    pub pinned: Option<bool>,
+}
+
+impl BulkMetadataPatch {
+    pub fn is_empty(&self) -> bool {
+        self.note.is_none() && self.pinned.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -103,6 +124,7 @@ pub fn preview_bulk_operation(
         if !seen_ids.insert(t.checkout_id.clone()) {
             rows.push(BulkPreviewRow {
                 checkout_id: t.checkout_id.clone(),
+                detail: None,
                 disposition: BulkRowDisposition::Skipped("Duplicate selection".to_string()),
             });
             continue;
@@ -110,6 +132,7 @@ pub fn preview_bulk_operation(
         if t.missing {
             rows.push(BulkPreviewRow {
                 checkout_id: t.checkout_id.clone(),
+                detail: None,
                 disposition: BulkRowDisposition::Blocked("Checkout path is missing".to_string()),
             });
             continue;
@@ -117,6 +140,7 @@ pub fn preview_bulk_operation(
         if matches!(op, BulkOperationKind::SafeFastForward) && t.diverged {
             rows.push(BulkPreviewRow {
                 checkout_id: t.checkout_id.clone(),
+                detail: None,
                 disposition: BulkRowDisposition::Blocked(
                     "Branch diverged; fast-forward only".to_string(),
                 ),
@@ -129,6 +153,7 @@ pub fn preview_bulk_operation(
         {
             rows.push(BulkPreviewRow {
                 checkout_id: t.checkout_id.clone(),
+                detail: None,
                 disposition: BulkRowDisposition::Skipped(
                     "Deduplicated fetch for shared common Git directory".to_string(),
                 ),
@@ -138,6 +163,7 @@ pub fn preview_bulk_operation(
 
         rows.push(BulkPreviewRow {
             checkout_id: t.checkout_id.clone(),
+            detail: None,
             disposition: BulkRowDisposition::Eligible,
         });
     }

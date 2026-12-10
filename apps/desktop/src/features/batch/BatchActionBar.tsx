@@ -5,6 +5,7 @@ import {
   normalizeIpcError,
   type BatchExecutionReport,
   type BatchProgress,
+  type BulkMetadataPatch,
   type BulkOperationKind,
   type BulkPreviewRow,
 } from "../../lib/ipc.ts";
@@ -15,6 +16,7 @@ const OPERATIONS: readonly { value: BulkOperationKind; label: string }[] = [
   { value: "refresh", label: "Refresh status" },
   { value: "fetch", label: "Fetch" },
   { value: "safe_fast_forward", label: "Safe fast-forward pull" },
+  { value: "metadata_assign", label: "Assign note / pin" },
 ];
 
 function dispositionLabel(d: BulkPreviewRow["disposition"]): { text: string; tone: string } {
@@ -27,8 +29,16 @@ function dispositionLabel(d: BulkPreviewRow["disposition"]): { text: string; ton
 export interface BatchActionBarProps {
   readonly selectedIds: readonly string[];
   readonly onClear: () => void;
-  readonly onPreview: (op: BulkOperationKind, itemIds: string[]) => Promise<BulkPreviewRow[]>;
-  readonly onExecute: (op: BulkOperationKind, itemIds: string[]) => Promise<BatchExecutionReport>;
+  readonly onPreview: (
+    op: BulkOperationKind,
+    itemIds: string[],
+    metadata?: BulkMetadataPatch,
+  ) => Promise<BulkPreviewRow[]>;
+  readonly onExecute: (
+    op: BulkOperationKind,
+    itemIds: string[],
+    metadata?: BulkMetadataPatch,
+  ) => Promise<BatchExecutionReport>;
   /** Live counts while the batch runs. Defaults to the real IPC call; tests inject a fake. */
   readonly onProgress?: () => Promise<BatchProgress>;
 }
@@ -51,6 +61,21 @@ export function BatchActionBar({
   const [op, setOp] = useState<BulkOperationKind>("refresh");
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [progress, setProgress] = useState<BatchProgress | null>(null);
+  // Metadata assignment is the one bulk operation that writes catalog data rather than running
+  // Git, so it needs values. A blank field means "leave this alone", the same as the per-item
+  // inspector's annotation editor.
+  const [noteDraft, setNoteDraft] = useState("");
+  const [pinChoice, setPinChoice] = useState<"keep" | "pin" | "unpin">("keep");
+
+  const metadataPatch: BulkMetadataPatch | undefined =
+    op === "metadata_assign"
+      ? {
+          note: noteDraft.trim() === "" ? null : noteDraft.trim(),
+          pinned: pinChoice === "keep" ? null : pinChoice === "pin",
+        }
+      : undefined;
+  const metadataIsEmpty =
+    op === "metadata_assign" && metadataPatch?.note === null && metadataPatch?.pinned === null;
 
   // Poll only while a batch is actually in flight. A failed poll is not a failed batch, so it is
   // swallowed here: the run's own promise is what reports the outcome.
@@ -81,7 +106,9 @@ export function BatchActionBar({
   async function handlePreview() {
     setPhase({ kind: "previewing" });
     try {
-      const rows = await onPreview(op, [...selectedIds]);
+      const rows = metadataPatch
+        ? await onPreview(op, [...selectedIds], metadataPatch)
+        : await onPreview(op, [...selectedIds]);
       setPhase({ kind: "previewed", rows });
     } catch (err) {
       setPhase({ kind: "error", message: normalizeIpcError(err).safeMessage });
@@ -94,7 +121,9 @@ export function BatchActionBar({
     setProgress(null);
     setPhase({ kind: "running" });
     try {
-      const report = await onExecute(op, [...selectedIds]);
+      const report = metadataPatch
+        ? await onExecute(op, [...selectedIds], metadataPatch)
+        : await onExecute(op, [...selectedIds]);
       setPhase({ kind: "done", report });
     } catch (err) {
       setPhase({ kind: "error", message: normalizeIpcError(err).safeMessage });
@@ -115,6 +144,7 @@ export function BatchActionBar({
 
         <select
           value={op}
+          aria-label="Operation"
           onChange={(e) => handleOpChange(e.currentTarget.value as BulkOperationKind)}
           disabled={phase.kind === "previewing" || phase.kind === "running"}
           className="sg-input rounded-md border px-2.5 py-1.5 text-xs transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
@@ -125,6 +155,28 @@ export function BatchActionBar({
             </option>
           ))}
         </select>
+
+        {op === "metadata_assign" && phase.kind !== "done" && (
+          <>
+            <input
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.currentTarget.value)}
+              placeholder="Note (blank leaves it unchanged)"
+              aria-label="Note to assign"
+              className="sg-input w-64 rounded-md border px-2.5 py-1.5 text-xs transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+            />
+            <select
+              value={pinChoice}
+              onChange={(e) => setPinChoice(e.currentTarget.value as "keep" | "pin" | "unpin")}
+              aria-label="Pin to assign"
+              className="sg-input rounded-md border px-2.5 py-1.5 text-xs transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+            >
+              <option value="keep">Leave pin as it is</option>
+              <option value="pin">Pin</option>
+              <option value="unpin">Unpin</option>
+            </select>
+          </>
+        )}
 
         {phase.kind !== "previewed" && phase.kind !== "done" && (
           <button
@@ -146,7 +198,7 @@ export function BatchActionBar({
             <button
               type="button"
               onClick={() => void handleRun()}
-              disabled={eligibleCount === 0}
+              disabled={eligibleCount === 0 || metadataIsEmpty}
               className="sg-btn-primary inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5" />
@@ -191,6 +243,18 @@ export function BatchActionBar({
           Clear
         </button>
       </div>
+
+      {phase.kind === "previewed" && phase.rows.some((r) => r.detail) && (
+        <ul className="font-mono-tabular mx-auto mt-2 max-w-5xl max-h-24 space-y-0.5 overflow-y-auto text-[11px]">
+          {phase.rows
+            .filter((r) => r.detail)
+            .map((r) => (
+              <li key={`d-${r.checkoutId}`} className="sg-text-muted">
+                {r.checkoutId}: {r.detail}
+              </li>
+            ))}
+        </ul>
+      )}
 
       {phase.kind === "previewed" && phase.rows.some((r) => r.disposition !== "Eligible") && (
         <ul className="font-mono-tabular mx-auto mt-2 max-w-5xl max-h-24 space-y-0.5 overflow-y-auto text-[11px]">

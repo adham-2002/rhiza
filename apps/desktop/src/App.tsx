@@ -107,7 +107,7 @@ import { PublishFormModal } from "./features/publish/PublishFormModal.tsx";
 import { BatchActionBar } from "./features/batch/BatchActionBar.tsx";
 import { CommitReviewPanel } from "./features/commit/CommitReviewPanel.tsx";
 import { PushReviewPanel } from "./features/push/PushReviewPanel.tsx";
-import type { PushPreview } from "./lib/ipc.ts";
+import type { BulkMetadataPatch, PushPreview } from "./lib/ipc.ts";
 import "./App.css";
 
 export interface AppProps {
@@ -787,15 +787,17 @@ function AppContent({
   async function handleBatchPreview(
     op: BulkOperationKind,
     itemIds: string[],
+    metadata?: BulkMetadataPatch,
   ): Promise<BulkPreviewRow[]> {
-    return previewBatch(op, itemIds);
+    return previewBatch(op, itemIds, metadata);
   }
 
   async function handleBatchExecute(
     op: BulkOperationKind,
     itemIds: string[],
+    metadata?: BulkMetadataPatch,
   ): Promise<BatchExecutionReport> {
-    const report = await executeBatchOperation(op, itemIds);
+    const report = await executeBatchOperation(op, itemIds, metadata);
     const updated = await getDashboardSnapshot();
     if (mountedRef.current) {
       queryClient.setQueryData(["dashboardSnapshot"], updated);

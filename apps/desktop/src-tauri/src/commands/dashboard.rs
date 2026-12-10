@@ -1,8 +1,8 @@
 use spidergit_application::writes::ReviewStore;
 use spidergit_application::{LocalInventoryService, OperationScheduler};
 use spidergit_domain::{
-    BatchExecutionReport, BulkOperationKind, BulkPreviewRow, CheckoutDetail, CommitPreview,
-    DashboardSnapshot, IpcError, LauncherSettings, ManifestKind, SearchResults,
+    BatchExecutionReport, BulkMetadataPatch, BulkOperationKind, BulkPreviewRow, CheckoutDetail,
+    CommitPreview, DashboardSnapshot, IpcError, LauncherSettings, ManifestKind, SearchResults,
     WeeklyActivityReport,
 };
 use std::sync::Arc;
@@ -308,8 +308,9 @@ pub fn preview_batch(
     inventory: State<'_, Arc<LocalInventoryService>>,
     op: BulkOperationKind,
     item_ids: Vec<String>,
+    metadata: Option<BulkMetadataPatch>,
 ) -> Result<Vec<BulkPreviewRow>, IpcError> {
-    inventory.preview_batch(op, &item_ids)
+    inventory.preview_batch(op, &item_ids, metadata.as_ref())
 }
 
 #[tauri::command]
@@ -318,10 +319,11 @@ pub fn execute_batch_operation(
     scheduler: State<'_, Arc<OperationScheduler>>,
     op: BulkOperationKind,
     item_ids: Vec<String>,
+    metadata: Option<BulkMetadataPatch>,
 ) -> Result<BatchExecutionReport, IpcError> {
     let job_id = format!("batch:{op:?}:{}", item_ids.len());
     let cancel = scheduler.register_job_token(&job_id);
-    inventory.execute_batch_operation(op, &item_ids, &scheduler, &cancel)
+    inventory.execute_batch_operation(op, &item_ids, metadata.as_ref(), &scheduler, &cancel)
 }
 
 /// Live counts for the batch that is running, polled by the batch bar while `execute_batch_operation`

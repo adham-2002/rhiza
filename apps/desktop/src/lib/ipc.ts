@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { BatchExecutionReport } from "./bindings/BatchExecutionReport";
 import type { BatchProgress } from "./bindings/BatchProgress";
+import type { BulkMetadataPatch } from "./bindings/BulkMetadataPatch";
 import type { PushPreview } from "./bindings/PushPreview";
 import type { BulkOperationKind } from "./bindings/BulkOperationKind";
 import type { BulkPreviewRow } from "./bindings/BulkPreviewRow";
@@ -20,6 +21,7 @@ import type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
 
 export type { BatchExecutionReport } from "./bindings/BatchExecutionReport";
 export type { BatchProgress } from "./bindings/BatchProgress";
+export type { BulkMetadataPatch } from "./bindings/BulkMetadataPatch";
 export type { PushPreview } from "./bindings/PushPreview";
 export type { BatchItemResult } from "./bindings/BatchItemResult";
 export type { BulkOperationKind } from "./bindings/BulkOperationKind";
@@ -337,8 +339,16 @@ export function publishRepository(
 }
 
 /** Read-only, frozen preview for a bulk operation over `itemIds` — touches no Git state. */
-export function previewBatch(op: BulkOperationKind, itemIds: string[]): Promise<BulkPreviewRow[]> {
-  return invokeTyped<BulkPreviewRow[]>("preview_batch", { op, itemIds });
+export function previewBatch(
+  op: BulkOperationKind,
+  itemIds: string[],
+  metadata?: BulkMetadataPatch,
+): Promise<BulkPreviewRow[]> {
+  return invokeTyped<BulkPreviewRow[]>("preview_batch", {
+    op,
+    itemIds,
+    metadata: metadata ?? null,
+  });
 }
 
 /** Executes `op` against exactly `itemIds` — the frozen eligible set from a prior
@@ -348,8 +358,13 @@ export function previewBatch(op: BulkOperationKind, itemIds: string[]): Promise<
 export function executeBatchOperation(
   op: BulkOperationKind,
   itemIds: string[],
+  metadata?: BulkMetadataPatch,
 ): Promise<BatchExecutionReport> {
-  return invokeTyped<BatchExecutionReport>("execute_batch_operation", { op, itemIds });
+  return invokeTyped<BatchExecutionReport>("execute_batch_operation", {
+    op,
+    itemIds,
+    metadata: metadata ?? null,
+  });
 }
 
 /** Where the running batch has got to. Polled by the batch bar while `executeBatchOperation` is in

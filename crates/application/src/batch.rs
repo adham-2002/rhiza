@@ -5,12 +5,13 @@ use crate::dashboard::{
 use crate::scheduler::OperationScheduler;
 use spidergit_domain::batch::{BulkTargetInput, preview_bulk_operation};
 use spidergit_domain::{
-    BatchExecutionReport, BatchItemResult, BulkOperationKind, BulkPreviewRow, IpcError,
-    IpcErrorCode,
+    AnnotationTargetKind, BatchExecutionReport, BatchItemResult, BatchProgress, BulkMetadataPatch,
+    BulkOperationKind, BulkPreviewRow, BulkRowDisposition, IpcError, IpcErrorCode,
 };
 use spidergit_git::TargetRegistry;
 use spidergit_git::operation::{GitOperation, OperationClass};
 use spidergit_git::runner::{CancelToken, RunConfig, resolve_trusted_git, run_process_bounded};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -98,10 +99,87 @@ impl LocalInventoryService {
         &self,
         op: BulkOperationKind,
         item_ids: &[String],
+        metadata: Option<&BulkMetadataPatch>,
     ) -> Result<Vec<BulkPreviewRow>, IpcError> {
+        if matches!(op, BulkOperationKind::MetadataAssign) {
+            return self.preview_metadata_assign(item_ids, metadata);
+        }
         let catalog = self.catalog.lock().expect("catalog lock");
         let targets = load_bulk_targets(&catalog, item_ids);
         Ok(preview_bulk_operation(op, &targets))
+    }
+
+    /// Plan 16.1: what a bulk metadata assignment would change, item by item, writing nothing.
+    /// An item whose note and pin already match the patch is skipped rather than counted as work.
+    fn preview_metadata_assign(
+        &self,
+        item_ids: &[String],
+        patch: Option<&BulkMetadataPatch>,
+    ) -> Result<Vec<BulkPreviewRow>, IpcError> {
+        let patch = require_metadata_patch(patch)?;
+        let current = self.annotation_state(item_ids)?;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut rows = Vec::with_capacity(item_ids.len());
+        for id in item_ids {
+            if !seen.insert(id.clone()) {
+                rows.push(BulkPreviewRow {
+                    checkout_id: id.clone(),
+                    disposition: BulkRowDisposition::Skipped("Duplicate selection".to_string()),
+                    detail: None,
+                });
+                continue;
+            }
+            let Some((note, pinned)) = current.get(id) else {
+                rows.push(BulkPreviewRow {
+                    checkout_id: id.clone(),
+                    disposition: BulkRowDisposition::Blocked(
+                        "Not in this workspace any more".to_string(),
+                    ),
+                    detail: None,
+                });
+                continue;
+            };
+            let next_note = patch.note.as_deref().unwrap_or(note.as_str());
+            let next_pinned = patch.pinned.unwrap_or(*pinned);
+            if next_note == note.as_str() && next_pinned == *pinned {
+                rows.push(BulkPreviewRow {
+                    checkout_id: id.clone(),
+                    disposition: BulkRowDisposition::Skipped(
+                        "Note and pin already match".to_string(),
+                    ),
+                    detail: None,
+                });
+                continue;
+            }
+            rows.push(BulkPreviewRow {
+                checkout_id: id.clone(),
+                disposition: BulkRowDisposition::Eligible,
+                detail: Some(describe_annotation_change(
+                    note,
+                    *pinned,
+                    next_note,
+                    next_pinned,
+                )),
+            });
+        }
+        Ok(rows)
+    }
+
+    /// The note and pin the dashboard is currently showing for these items.
+    fn annotation_state(
+        &self,
+        item_ids: &[String],
+    ) -> Result<HashMap<String, (String, bool)>, IpcError> {
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let ws_id = self.current_workspace();
+        let snapshot = crate::dashboard::build_snapshot(&catalog, &ws_id)?;
+        let wanted: HashSet<&String> = item_ids.iter().collect();
+        Ok(snapshot
+            .rows
+            .into_iter()
+            .filter(|row| wanted.contains(&row.id))
+            .map(|row| (row.id, (row.note.unwrap_or_default(), row.pinned)))
+            .collect())
     }
 
     /// Plan 16.2: executes `op` against exactly `item_ids` — the frozen eligible set a caller
@@ -128,13 +206,21 @@ impl LocalInventoryService {
         &self,
         op: BulkOperationKind,
         item_ids: &[String],
+        metadata: Option<&BulkMetadataPatch>,
         scheduler: &OperationScheduler,
         cancel: &CancelToken,
     ) -> Result<BatchExecutionReport, IpcError> {
-        if matches!(
-            op,
-            BulkOperationKind::Clone | BulkOperationKind::MetadataAssign
-        ) {
+        if matches!(op, BulkOperationKind::MetadataAssign) {
+            return self.execute_metadata_assign(item_ids, metadata, cancel);
+        }
+        if metadata.is_some() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "This operation does not take a metadata patch.",
+                false,
+            ));
+        }
+        if matches!(op, BulkOperationKind::Clone) {
             return Err(IpcError::new(
                 IpcErrorCode::InvalidInput,
                 "This operation is not supported as a bulk action.",
@@ -297,6 +383,143 @@ impl LocalInventoryService {
             results,
         })
     }
+
+    /// Plan 16.1: assigns the note and/or pin to every selected item. A catalog write, not a Git
+    /// operation, so it runs inline; it still opens a batch record, journals nothing to Git, and
+    /// reports the same summary shape as the other bulk operations.
+    fn execute_metadata_assign(
+        &self,
+        item_ids: &[String],
+        patch: Option<&BulkMetadataPatch>,
+        cancel: &CancelToken,
+    ) -> Result<BatchExecutionReport, IpcError> {
+        let patch = require_metadata_patch(patch)?.clone();
+        let current = self.annotation_state(item_ids)?;
+        let target_ids_json = serde_json::to_string(item_ids).unwrap_or_else(|_| "[]".to_string());
+        let batch_id = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            catalog
+                .create_batch("batch_metadata", "user", &target_ids_json)
+                .map_err(|_| {
+                    IpcError::new(IpcErrorCode::Internal, "Failed to start batch.", true)
+                })?
+        };
+        self.update_batch_progress(|p| {
+            *p = BatchProgress {
+                operation: "batch_metadata".to_string(),
+                total: item_ids.len() as u32,
+                queued: 0,
+                running: 0,
+                succeeded: 0,
+                failed: 0,
+                finished: false,
+            };
+        });
+
+        let mut results = Vec::with_capacity(item_ids.len());
+        for id in item_ids {
+            if cancel.is_cancelled() {
+                results.push(skipped_result(id, "batch was cancelled"));
+                continue;
+            }
+            let Some((note, pinned)) = current.get(id) else {
+                results.push(failed_result(id, "Not in this workspace any more"));
+                continue;
+            };
+            let next_note = patch.note.clone().unwrap_or_else(|| note.clone());
+            let next_pinned = patch.pinned.unwrap_or(*pinned);
+            let written = {
+                let catalog = self.catalog.lock().expect("catalog lock");
+                catalog.set_annotation(AnnotationTargetKind::LocalItem, id, &next_note, next_pinned)
+            };
+            match written {
+                Ok(()) => results.push(ok_result(id)),
+                Err(_) => results.push(failed_result(id, "Failed to save note or pin.")),
+            }
+        }
+
+        let total = results.len() as u32;
+        let succeeded = results.iter().filter(|r| r.succeeded).count() as u32;
+        let skipped = results
+            .iter()
+            .filter(|r| {
+                !r.succeeded
+                    && r.message
+                        .as_deref()
+                        .is_some_and(|m| m.starts_with(SKIPPED_PREFIX))
+            })
+            .count() as u32;
+        let failed = total - succeeded - skipped;
+
+        self.update_batch_progress(|p| {
+            p.queued = 0;
+            p.running = 0;
+            p.succeeded = succeeded;
+            p.failed = total - succeeded;
+            p.finished = true;
+        });
+        {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            let final_state = if failed > 0 {
+                spidergit_storage::journal::ActionState::Failed
+            } else if cancel.is_cancelled() {
+                spidergit_storage::journal::ActionState::Cancelled
+            } else {
+                spidergit_storage::journal::ActionState::Succeeded
+            };
+            let _ = catalog.finish_batch(&batch_id, final_state);
+        }
+
+        Ok(BatchExecutionReport {
+            batch_id,
+            total,
+            succeeded,
+            failed,
+            skipped,
+            results,
+        })
+    }
+}
+
+fn require_metadata_patch(
+    patch: Option<&BulkMetadataPatch>,
+) -> Result<&BulkMetadataPatch, IpcError> {
+    match patch {
+        Some(p) if !p.is_empty() => Ok(p),
+        _ => Err(IpcError::new(
+            IpcErrorCode::InvalidInput,
+            "Choose a note, a pin, or both to assign.",
+            false,
+        )),
+    }
+}
+
+fn describe_annotation_change(
+    note: &str,
+    pinned: bool,
+    next_note: &str,
+    next_pinned: bool,
+) -> String {
+    let mut parts = Vec::new();
+    if next_note != note {
+        parts.push(format!(
+            "note: {} -> {}",
+            quote_or_empty(note),
+            quote_or_empty(next_note)
+        ));
+    }
+    if next_pinned != pinned {
+        parts.push(format!("pin: {pinned} -> {next_pinned}"));
+    }
+    parts.join("; ")
+}
+
+fn quote_or_empty(value: &str) -> String {
+    if value.is_empty() {
+        "(empty)".to_string()
+    } else {
+        format!("\"{value}\"")
+    }
 }
 
 fn run_one_batch_item(
@@ -402,6 +625,71 @@ mod tests {
     use spidergit_domain::{BulkRowDisposition, LocalItemKind, TrustState};
     use std::process::Command;
 
+    /// Plan 16.1: bulk metadata assignment previews the change per item, writes it, and then
+    /// reports every item as already matching rather than as work still to do.
+    #[test]
+    fn bulk_metadata_assignment_previews_then_writes_note_and_pin() {
+        let root = temp_dir("metadata");
+        let (service, ids) = setup_checkouts(&root, 2);
+        let patch = BulkMetadataPatch {
+            note: Some("needs a licence review".to_string()),
+            pinned: Some(true),
+        };
+
+        let preview = service
+            .preview_batch(BulkOperationKind::MetadataAssign, &ids, Some(&patch))
+            .expect("preview runs");
+        assert_eq!(preview.len(), 2);
+        assert!(
+            preview
+                .iter()
+                .all(|r| r.disposition == BulkRowDisposition::Eligible),
+            "nothing matches yet, so every row is eligible: {preview:?}"
+        );
+        assert!(
+            preview[0].detail.as_deref().is_some_and(
+                |d| d.contains("needs a licence review") && d.contains("pin: false -> true")
+            ),
+            "the row says what would change: {preview:?}"
+        );
+
+        // A patch with nothing in it is refused rather than silently doing nothing.
+        let empty = BulkMetadataPatch::default();
+        assert!(
+            service
+                .preview_batch(BulkOperationKind::MetadataAssign, &ids, Some(&empty))
+                .is_err()
+        );
+
+        let scheduler = OperationScheduler::default();
+        let cancel = CancelToken::new();
+        let report = service
+            .execute_batch_operation(
+                BulkOperationKind::MetadataAssign,
+                &ids,
+                Some(&patch),
+                &scheduler,
+                &cancel,
+            )
+            .expect("assignment runs");
+        assert_eq!(report.total, 2);
+        assert_eq!(report.succeeded, 2, "{report:?}");
+        assert_eq!(report.failed, 0);
+
+        // Now the same preview has nothing left to do, which proves the write landed.
+        let again = service
+            .preview_batch(BulkOperationKind::MetadataAssign, &ids, Some(&patch))
+            .expect("second preview runs");
+        assert!(
+            again
+                .iter()
+                .all(|r| matches!(r.disposition, BulkRowDisposition::Skipped(_))),
+            "already matching: {again:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Plan 16.2 / plan 31's lifted exclusion: the counts a UI polls while a batch runs.
     #[test]
     fn batch_progress_is_idle_before_a_batch_and_matches_the_report_after_it() {
@@ -416,7 +704,7 @@ mod tests {
         let scheduler = OperationScheduler::default();
         let cancel = CancelToken::new();
         let report = service
-            .execute_batch_operation(BulkOperationKind::Refresh, &ids, &scheduler, &cancel)
+            .execute_batch_operation(BulkOperationKind::Refresh, &ids, None, &scheduler, &cancel)
             .expect("batch runs");
 
         let progress = service.batch_progress();
@@ -511,7 +799,7 @@ mod tests {
         std::fs::remove_dir_all(root.join("repo-1")).expect("remove repo-1");
 
         let preview = service
-            .preview_batch(BulkOperationKind::Refresh, &ids)
+            .preview_batch(BulkOperationKind::Refresh, &ids, None)
             .expect("preview succeeds");
         assert_eq!(preview.len(), 2);
         assert_eq!(preview[0].disposition, BulkRowDisposition::Eligible);
@@ -531,7 +819,7 @@ mod tests {
         let scheduler = OperationScheduler::default();
         let cancel = CancelToken::new();
         let report = service
-            .execute_batch_operation(BulkOperationKind::Refresh, &ids, &scheduler, &cancel)
+            .execute_batch_operation(BulkOperationKind::Refresh, &ids, None, &scheduler, &cancel)
             .expect("execute succeeds");
 
         assert_eq!(report.total, 3);
@@ -567,7 +855,7 @@ mod tests {
         let scheduler = OperationScheduler::default();
         let cancel = CancelToken::new();
         let report = service
-            .execute_batch_operation(BulkOperationKind::Refresh, &ids, &scheduler, &cancel)
+            .execute_batch_operation(BulkOperationKind::Refresh, &ids, None, &scheduler, &cancel)
             .expect("execute succeeds");
 
         assert_eq!(report.total, 2);
@@ -612,10 +900,10 @@ mod tests {
 
         // Refresh, resubmitted: both runs must succeed identically, linked to distinct batch ids.
         let first_refresh = service
-            .execute_batch_operation(BulkOperationKind::Refresh, &ids, &scheduler, &cancel)
+            .execute_batch_operation(BulkOperationKind::Refresh, &ids, None, &scheduler, &cancel)
             .expect("first refresh succeeds");
         let second_refresh = service
-            .execute_batch_operation(BulkOperationKind::Refresh, &ids, &scheduler, &cancel)
+            .execute_batch_operation(BulkOperationKind::Refresh, &ids, None, &scheduler, &cancel)
             .expect("resubmitted refresh succeeds identically");
         assert_eq!((first_refresh.succeeded, first_refresh.failed), (2, 0));
         assert_eq!((second_refresh.succeeded, second_refresh.failed), (2, 0));
@@ -628,10 +916,22 @@ mod tests {
         // success both times, not a failure or a duplicate side effect.
         let repo_0_id = vec![ids[0].clone()];
         let first_fetch = service
-            .execute_batch_operation(BulkOperationKind::Fetch, &repo_0_id, &scheduler, &cancel)
+            .execute_batch_operation(
+                BulkOperationKind::Fetch,
+                &repo_0_id,
+                None,
+                &scheduler,
+                &cancel,
+            )
             .expect("first fetch succeeds");
         let second_fetch = service
-            .execute_batch_operation(BulkOperationKind::Fetch, &repo_0_id, &scheduler, &cancel)
+            .execute_batch_operation(
+                BulkOperationKind::Fetch,
+                &repo_0_id,
+                None,
+                &scheduler,
+                &cancel,
+            )
             .expect("resubmitted fetch succeeds identically");
         assert_eq!((first_fetch.succeeded, first_fetch.failed), (1, 0));
         assert_eq!((second_fetch.succeeded, second_fetch.failed), (1, 0));
@@ -648,7 +948,7 @@ mod tests {
 
         for op in [BulkOperationKind::Clone, BulkOperationKind::MetadataAssign] {
             let err = service
-                .execute_batch_operation(op, &ids, &scheduler, &cancel)
+                .execute_batch_operation(op, &ids, None, &scheduler, &cancel)
                 .unwrap_err();
             assert_eq!(err.code, IpcErrorCode::InvalidInput);
         }
