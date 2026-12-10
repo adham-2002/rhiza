@@ -264,9 +264,12 @@ function PerFolderStrip({ rows }: { rows: InventoryRow[] }) {
 }
 
 /** 7. Density over the last two weeks: how many repos were touched per day. */
+// Captured once at module load so rendering the probe stays pure.
+const STRIP_NOW_MS = Date.now();
+
 function ActivityDensity({ rows }: { rows: InventoryRow[] }) {
   const days = useMemo(() => {
-    const now = Date.now();
+    const now = STRIP_NOW_MS;
     const buckets = Array.from({ length: 14 }, () => 0);
     for (const row of rows) {
       if (!row.lastCommitEpoch) continue;

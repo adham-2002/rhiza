@@ -322,6 +322,167 @@ function repoHealthSegments(
   return segs;
 }
 
+const STRIP_CAP = 40;
+
+type StripKey =
+  | "attention"
+  | "changed"
+  | "stash"
+  | "ahead"
+  | "behind"
+  | "untrusted"
+  | "plain"
+  | "synced";
+
+/** Reading order for the strip: what needs a human first, the quiet majority last. */
+const STRIP_ORDER: StripKey[] = [
+  "attention",
+  "changed",
+  "stash",
+  "ahead",
+  "behind",
+  "untrusted",
+  "plain",
+  "synced",
+];
+
+const STRIP_LABEL: Record<StripKey, string> = {
+  attention: "Needs attention",
+  changed: "Uncommitted changes",
+  stash: "Stashed work",
+  ahead: "Ahead of remote",
+  behind: "Behind remote",
+  untrusted: "Untrusted",
+  plain: "Plain folder",
+  synced: "In sync",
+};
+
+/**
+ * The state a row contributes to the strip. Kept in the same order as `repoHealthSegments`, so the
+ * first segment of a row is always the state this returns and the two colours can never disagree.
+ */
+function repoHealthKey(row: InventoryRow): StripKey {
+  const s = row.status;
+  if (row.lastError || row.trust === "quarantined" || (s && s.conflicts > 0)) return "attention";
+  if (s && s.stashCount > 0) return "stash";
+  if (s && s.staged + s.unstaged + s.untrackedEntries > 0) return "changed";
+  if (s && (s.ahead ?? 0) > 0) return "ahead";
+  if (s && (s.behind ?? 0) > 0) return "behind";
+  if (row.kind === "plain_folder") return "plain";
+  if (row.trust === "untrusted") return "untrusted";
+  return "synced";
+}
+
+/**
+ * Repository health strip: one proportional bar for the whole list, its legend with counts, and the
+ * per-repo squares only once the list is narrowed down to something a person can actually scan.
+ */
+function RepoHealthStrip({
+  rows,
+  narrowed,
+  selectedItemId,
+  onSelect,
+}: {
+  rows: InventoryRow[];
+  narrowed: boolean;
+  selectedItemId: string | null;
+  onSelect: (row: InventoryRow) => void;
+}) {
+  const groups = useMemo(() => {
+    const counts = new Map<StripKey, number>();
+    const colors = new Map<StripKey, string>();
+    const striped = new Map<StripKey, boolean>();
+    for (const row of rows) {
+      const key = repoHealthKey(row);
+      const segment = repoHealthSegments(row)[0];
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      if (segment && !colors.has(key)) colors.set(key, segment.color);
+      if (segment?.striped) striped.set(key, true);
+    }
+    return STRIP_ORDER.filter((key) => (counts.get(key) ?? 0) > 0).map((key) => ({
+      key,
+      count: counts.get(key) ?? 0,
+      color: colors.get(key) ?? "var(--sg-ok)",
+      striped: striped.get(key) ?? false,
+    }));
+  }, [rows]);
+
+  const showSquares = narrowed && rows.length <= STRIP_CAP;
+  const compactPill = rows.length > 30;
+
+  return (
+    <section aria-label="Repository health" className="space-y-1.5">
+      <div
+        role="img"
+        aria-label={groups.map((g) => `${STRIP_LABEL[g.key]}: ${g.count}`).join(", ")}
+        className="flex h-2.5 w-full overflow-hidden rounded-full"
+      >
+        {groups.map((g) => (
+          <span
+            key={g.key}
+            title={`${STRIP_LABEL[g.key]}: ${g.count}`}
+            className={g.striped ? "sg-hazard-stripe" : undefined}
+            style={{
+              flexGrow: g.count,
+              flexBasis: 0,
+              minWidth: 3,
+              backgroundColor: g.striped ? undefined : g.color,
+            }}
+          />
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px]">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {groups.map((g) => (
+            <span key={g.key} className="inline-flex items-center gap-1.5 sg-text-muted">
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 rounded-sm"
+                style={{ backgroundColor: g.color }}
+              />
+              {STRIP_LABEL[g.key]}
+              <span className="font-mono-tabular sg-text-strong">{g.count}</span>
+            </span>
+          ))}
+        </div>
+        <span className="sg-text-muted">
+          {narrowed ? `${rows.length} shown` : `${rows.length} repositories`}
+        </span>
+      </div>
+      {showSquares ? (
+        <div aria-label="Repository health minimap" className="flex flex-wrap items-center gap-1">
+          {rows.map((row) => {
+            const primary = repoHealthSegments(row)[0] ?? {
+              color: "var(--sg-ok)",
+              label: "synced",
+            };
+            const isSelected = row.id === selectedItemId;
+            return (
+              <button
+                key={row.id}
+                type="button"
+                title={`${row.name} · ${row.status?.branchHead ?? row.trust} · ${primary.label}`}
+                aria-label={`Jump to ${row.name} (${primary.label})`}
+                onClick={() => onSelect(row)}
+                style={primary.striped ? undefined : { backgroundColor: primary.color }}
+                className={`${compactPill ? "h-2 w-4" : "h-2.5 w-6"} cursor-pointer rounded-sm transition hover:scale-y-125 ${
+                  primary.striped ? "sg-hazard-stripe" : ""
+                } ${
+                  isSelected
+                    ? "ring-2 ring-offset-1 ring-[var(--sg-accent)]"
+                    : row.trust === "untrusted"
+                      ? "opacity-55 hover:opacity-100"
+                      : "opacity-90 hover:opacity-100"
+                }`}
+              />
+            );
+          })}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 function hasChangesOrSync(row: InventoryRow): boolean {
   if (row.needsAttention || row.lastError || row.trust === "untrusted") return true;
   if (!row.status) return false;
@@ -797,6 +958,28 @@ function AppContent({
     sortField,
     sortAsc,
     hiddenIds,
+  ]);
+
+  const stripNarrowed = useMemo(() => {
+    const baseCount = snapshot.rows.filter((row) =>
+      activeNav === "hidden" ? hiddenIds.includes(row.id) : !hiddenIds.includes(row.id),
+    ).length;
+    return (
+      filteredRows.length !== baseCount ||
+      searchQuery.trim() !== "" ||
+      statusFilter !== "all" ||
+      selectedGroup !== "all" ||
+      onlyChangedOrSync
+    );
+  }, [
+    snapshot.rows,
+    activeNav,
+    hiddenIds,
+    filteredRows.length,
+    searchQuery,
+    statusFilter,
+    selectedGroup,
+    onlyChangedOrSync,
   ]);
 
   const groupedRows = useMemo(() => {
@@ -1760,38 +1943,12 @@ function AppContent({
                 {/* Row 1 — Color-Coded Repo Health Minimap Strip (syncs to active filter) */}
                 {stripVariant() > 0 ? <StripVariantProbe rows={filteredRows} /> : null}
                 {stripVariant() === 0 && filteredRows.length > 0 && (
-                  <div
-                    aria-label="Repository health minimap"
-                    className="flex flex-wrap items-center gap-1"
-                  >
-                    {filteredRows.map((row) => {
-                      const primary = repoHealthSegments(row)[0] ?? {
-                        color: "var(--sg-ok)",
-                        label: "synced",
-                      };
-                      const isSelected = row.id === selectedItemId;
-                      const compactPill = filteredRows.length > 30;
-                      return (
-                        <button
-                          key={row.id}
-                          type="button"
-                          title={`${row.name} · ${row.status?.branchHead ?? row.trust} · ${primary.label}`}
-                          aria-label={`Jump to ${row.name} (${primary.label})`}
-                          onClick={() => handleSelectRow(row)}
-                          style={primary.striped ? undefined : { backgroundColor: primary.color }}
-                          className={`${compactPill ? "h-2 w-4" : "h-2.5 w-6"} cursor-pointer rounded-sm transition hover:scale-y-125 ${
-                            primary.striped ? "sg-hazard-stripe" : ""
-                          } ${
-                            isSelected
-                              ? "ring-2 ring-offset-1 ring-[var(--sg-accent)]"
-                              : row.trust === "untrusted"
-                                ? "opacity-55 hover:opacity-100"
-                                : "opacity-90 hover:opacity-100"
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
+                  <RepoHealthStrip
+                    rows={filteredRows}
+                    narrowed={stripNarrowed}
+                    selectedItemId={selectedItemId}
+                    onSelect={handleSelectRow}
+                  />
                 )}
 
                 {/* One-click Trust & Scan All banner when untrusted checkouts exist */}
