@@ -210,6 +210,24 @@ impl LocalInventoryService {
         repo_slug: &str,
         manifest: ManifestKind,
     ) -> Result<spidergit_domain::onboard::PublishPreview, IpcError> {
+        let transport: Arc<dyn HttpTransport> =
+            Arc::new(ReqwestTransport::new().map_err(|e| provider_error_to_ipc(&e))?);
+        self.preview_publish_with_transport(
+            item_id, account_id, owner_id, repo_slug, manifest, transport,
+        )
+    }
+
+    /// `preview_publish` with the HTTP transport supplied, so a test can script the provider's
+    /// answer to "does this repository already exist?" instead of depending on a live network.
+    pub(crate) fn preview_publish_with_transport(
+        &self,
+        item_id: &str,
+        account_id: &str,
+        owner_id: &str,
+        repo_slug: &str,
+        manifest: ManifestKind,
+        transport: Arc<dyn HttpTransport>,
+    ) -> Result<spidergit_domain::onboard::PublishPreview, IpcError> {
         let dir = self.checkout_dir_for(item_id)?;
         let folder_label = dir
             .file_name()
@@ -234,14 +252,14 @@ impl LocalInventoryService {
                 })?
         };
 
-        let (provider_raw, account_label): (String, String) = {
+        let (provider_raw, account_label, instance_key): (String, String, String) = {
             let catalog = self.catalog.lock().expect("catalog lock");
             catalog
                 .connection()
                 .query_row(
-                    "SELECT provider, label FROM account WHERE id = ?1",
+                    "SELECT provider, label, instance_key FROM account WHERE id = ?1",
                     [account_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .map_err(|_| {
                     IpcError::new(
@@ -273,6 +291,31 @@ impl LocalInventoryService {
 
         let owner = owner_id.trim();
         let slug = repo_slug.trim();
+
+        // Ask the provider whether this name is already taken, so a collision is a choice the
+        // user makes rather than an error after the create call. An unanswerable lookup stays an
+        // error: it must never be read as "the name is free".
+        let existing_repository = if owner.is_empty() || slug.is_empty() {
+            None
+        } else {
+            let token = load_protected_token(account_id)?;
+            let instance = validate_https_instance(&format!("https://{instance_key}"))
+                .map_err(|e| provider_error_to_ipc(&e))?;
+            let creds: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::default());
+            creds
+                .store_secret(account_id, &token)
+                .map_err(|e| provider_error_to_ipc(&e))?;
+            let found = match provider {
+                ProviderKind::Github => GitHubAdapter::new(instance, transport, creds)
+                    .lookup_repository(account_id, owner, slug),
+                ProviderKind::Gitlab => GitLabAdapter::new(instance, transport, creds)
+                    .lookup_repository(account_id, owner, slug),
+                ProviderKind::Other => unreachable!("rejected above"),
+            }
+            .map_err(|e| provider_error_to_ipc(&e))?;
+            found.map(|record| record.full_path)
+        };
+
         let blocking_issue = if owner.is_empty() {
             Some("Enter an owner or namespace.".to_string())
         } else if slug.is_empty() {
@@ -283,7 +326,11 @@ impl LocalInventoryService {
                     .to_string(),
             )
         } else {
-            None
+            existing_repository.as_deref().map(|existing| {
+                format!(
+                    "A repository named {existing} already exists on this account. Choose a different name, or publish to that repository instead of creating a new one."
+                )
+            })
         };
 
         Ok(spidergit_domain::onboard::PublishPreview {
@@ -303,6 +350,7 @@ impl LocalInventoryService {
             file_count_capped,
             has_commit,
             blocking_issue,
+            existing_repository,
         })
     }
 
@@ -658,6 +706,8 @@ mod tests {
         let service = LocalInventoryService::open_in_memory().expect("open service");
         let item_id = register_plain_folder(&service, &root, &folder);
         let account_id = "acc-preview";
+        crate::dashboard::store_protected_token(account_id, "fake-token-for-tests")
+            .expect("store fixture token");
         {
             let catalog = service.catalog.lock().expect("catalog lock");
             catalog
@@ -670,13 +720,22 @@ mod tests {
                 .expect("insert fixture account");
         }
 
+        let absent = || {
+            ScriptedTransport::once(Ok(HttpResponse {
+                status: 404,
+                headers: HashMap::new(),
+                body: "{\"message\":\"Not Found\"}".to_string(),
+            }))
+        };
+
         let preview = service
-            .preview_publish(
+            .preview_publish_with_transport(
                 &item_id,
                 account_id,
                 "  acme  ",
                 "my-app",
                 ManifestKind::Rust,
+                absent(),
             )
             .expect("preview");
 
@@ -698,19 +757,80 @@ mod tests {
             "a preview must not initialize anything"
         );
 
+        assert!(
+            preview.existing_repository.is_none(),
+            "a 404 from the provider means the name is free"
+        );
+
+        // An empty name must not be sent to the provider at all: this transport fails if used.
         let no_name = service
-            .preview_publish(&item_id, account_id, "acme", "   ", ManifestKind::Rust)
+            .preview_publish_with_transport(
+                &item_id,
+                account_id,
+                "acme",
+                "   ",
+                ManifestKind::Rust,
+                ScriptedTransport::once(Err(ProviderError::Transient(
+                    "no lookup should run for an empty name".to_string(),
+                ))),
+            )
             .expect("preview");
         assert_eq!(
             no_name.blocking_issue.as_deref(),
             Some("Enter a repository name.")
         );
 
+        // A name the provider already has becomes an explicit choice, not a failed create.
+        let taken = service
+            .preview_publish_with_transport(
+                &item_id,
+                account_id,
+                "acme",
+                "taken",
+                ManifestKind::Rust,
+                ScriptedTransport::once(Ok(HttpResponse {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: serde_json::json!({
+                        "id": 6001,
+                        "full_name": "acme/taken",
+                        "name": "taken",
+                        "private": true,
+                        "archived": false,
+                        "fork": false,
+                        "default_branch": "main",
+                        "html_url": "https://github.com/acme/taken",
+                        "clone_url": "https://github.com/acme/taken.git",
+                        "ssh_url": "git@github.com:acme/taken.git",
+                        "parent": null
+                    })
+                    .to_string(),
+                })),
+            )
+            .expect("preview");
+        assert_eq!(taken.existing_repository.as_deref(), Some("acme/taken"));
+        assert!(
+            taken
+                .blocking_issue
+                .as_deref()
+                .unwrap_or_default()
+                .contains("already exists"),
+            "an existing repository must be reported as a choice, got {:?}",
+            taken.blocking_issue
+        );
+
         service
             .initialize_plain_folder(&item_id, ManifestKind::Rust)
             .expect("initialize");
         let after_init = service
-            .preview_publish(&item_id, account_id, "acme", "my-app", ManifestKind::Rust)
+            .preview_publish_with_transport(
+                &item_id,
+                account_id,
+                "acme",
+                "my-app",
+                ManifestKind::Rust,
+                absent(),
+            )
             .expect("preview");
         assert!(!after_init.needs_init);
         assert!(!after_init.has_commit, "git init leaves no commit behind");

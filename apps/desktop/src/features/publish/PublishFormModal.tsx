@@ -294,6 +294,12 @@ export function PublishFormModal({
                   file{publishPreview.fileCount === 1 ? "" : "s"} from {publishPreview.folderLabel}
                   {publishPreview.hasCommit ? "; the reviewed first commit is pushed" : ""}.
                 </p>
+                {publishPreview.existingRepository !== null && (
+                  <p className="text-amber-600 dark:text-amber-300">
+                    {publishPreview.existingRepository} already exists on this account. Type a
+                    different repository name to create a new one.
+                  </p>
+                )}
                 {publishPreview.blockingIssue !== null && (
                   <p className="text-red-600 dark:text-red-300">{publishPreview.blockingIssue}</p>
                 )}

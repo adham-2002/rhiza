@@ -22,4 +22,9 @@ hasCommit: boolean,
 /**
  * The one thing that would stop the run right now, if anything would.
  */
-blockingIssue: string | null, };
+blockingIssue: string | null, 
+/**
+ * Set when the provider says a repository with this name already exists, so the caller can
+ * offer an explicit choice instead of letting the create call fail on the collision.
+ */
+existingRepository: string | null, };
