@@ -63,6 +63,12 @@ export function RootPicker({ existingRoots, onRegister, onRemove }: RootPickerPr
           <p className="sg-text-muted mt-0.5 text-sm">
             Select a local workspace folder to discover Git repositories and project directories.
           </p>
+          {existingRoots.length > 0 && (
+            <p className="sg-text-muted mt-2 text-xs">
+              Already registered:{" "}
+              <bdi className="font-mono-tabular sg-text-strong">{existingRoots.join(" · ")}</bdi>
+            </p>
+          )}
         </div>
       </div>
 
@@ -77,7 +83,9 @@ export function RootPicker({ existingRoots, onRegister, onRemove }: RootPickerPr
                 id="root-path"
                 value={path}
                 onChange={(e) => setPath(e.currentTarget.value)}
-                placeholder="C:\Dev or W:\work"
+                placeholder={
+                  existingRoots.length > 0 ? "Add another root path…" : "C:\\Dev or W:\\work"
+                }
                 className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
               />
               <button

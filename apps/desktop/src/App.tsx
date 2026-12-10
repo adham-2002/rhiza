@@ -1524,6 +1524,38 @@ function AppContent({
                 }}
               />
 
+              <section aria-label="Appearance" className="sg-card rounded-lg border p-5">
+                <h3 className="sg-text-strong mb-3 flex items-center gap-2 text-sm font-semibold">
+                  <Sun className="h-4 w-4 text-[#0f9f84]" />
+                  Appearance
+                </h3>
+                <p className="sg-text-muted mb-3 text-xs">
+                  The theme is saved on this machine. The same switch sits in the header.
+                </p>
+                <div className="flex items-center gap-2">
+                  {(["dark", "light"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={theme === mode}
+                      onClick={() => {
+                        if (theme !== mode) toggleTheme();
+                      }}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-medium transition ${
+                        theme === mode ? "sg-badge sg-text-strong" : "sg-text-muted sg-row"
+                      }`}
+                    >
+                      {mode === "dark" ? (
+                        <Moon className="h-3.5 w-3.5" />
+                      ) : (
+                        <Sun className="h-3.5 w-3.5" />
+                      )}
+                      {mode === "dark" ? "Dark" : "Light"}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
               <LauncherSettingsPanel />
 
               {snapshot.roots.length > 0 && (
