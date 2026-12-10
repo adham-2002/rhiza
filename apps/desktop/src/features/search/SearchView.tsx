@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ExternalLink, Search as SearchIcon } from "lucide-react";
+import { AlertCircle, ExternalLink, Search as SearchIcon, Square } from "lucide-react";
 import {
+  cancelJob,
   normalizeIpcError,
   onSearchCheckout,
   searchStream,
@@ -20,6 +21,7 @@ type SearchState =
   | { kind: "idle" }
   | { kind: "loading" }
   | { kind: "results"; results: SearchResults }
+  | { kind: "stopped"; results: SearchResults }
   | { kind: "unavailable"; message: string }
   | { kind: "error"; message: string };
 
@@ -84,7 +86,9 @@ export function SearchView({ onOpenInIde, onOpenMatch }: SearchViewProps) {
   // as it goes instead of showing nothing until the last checkout is done.
   const [liveGroups, setLiveGroups] = useState<readonly CheckoutGroup[]>([]);
   const [liveSearched, setLiveSearched] = useState(0);
+  const [stopping, setStopping] = useState(false);
   const activeQuery = useRef<string | null>(null);
+  const stopRequested = useRef(false);
 
   useEffect(() => {
     let disposed = false;
@@ -114,12 +118,14 @@ export function SearchView({ onOpenInIde, onOpenMatch }: SearchViewProps) {
     const trimmed = query.trim();
     if (!trimmed) return;
     activeQuery.current = trimmed;
+    stopRequested.current = false;
+    setStopping(false);
     setLiveGroups([]);
     setLiveSearched(0);
     setState({ kind: "loading" });
     try {
       const results = await searchStream(trimmed, regexMode);
-      setState({ kind: "results", results });
+      setState(stopRequested.current ? { kind: "stopped", results } : { kind: "results", results });
     } catch (err) {
       const ipcError = normalizeIpcError(err);
       if (ipcError.code === "unavailable") {
@@ -129,13 +135,28 @@ export function SearchView({ onOpenInIde, onOpenMatch }: SearchViewProps) {
       }
     } finally {
       activeQuery.current = null;
+      setStopping(false);
     }
   }
 
+  async function handleStop() {
+    stopRequested.current = true;
+    setStopping(true);
+    try {
+      // The sweep already checks this token between checkouts and between matches, so it stops
+      // promptly and returns what it has instead of searching the rest of the workspace.
+      await cancelJob("search");
+    } catch {
+      setStopping(false);
+    }
+  }
+
+  const finalResults = state.kind === "results" || state.kind === "stopped" ? state.results : null;
+
   const grouped = useMemo(() => {
-    if (state.kind !== "results") return [];
+    if (!finalResults) return [];
     const byCheckout = new Map<string, CheckoutGroup>();
-    for (const m of state.results.matches) {
+    for (const m of finalResults.matches) {
       const entry = byCheckout.get(m.checkoutId);
       if (entry) {
         entry.matches.push(m);
@@ -144,7 +165,7 @@ export function SearchView({ onOpenInIde, onOpenMatch }: SearchViewProps) {
       }
     }
     return Array.from(byCheckout.entries()).sort((a, b) => a[1].label.localeCompare(b[1].label));
-  }, [state]);
+  }, [finalResults]);
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -177,13 +198,26 @@ export function SearchView({ onOpenInIde, onOpenMatch }: SearchViewProps) {
           />
           Regex
         </label>
-        <button
-          type="submit"
-          disabled={state.kind === "loading" || query.trim().length === 0}
-          className="sg-btn-primary inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition disabled:opacity-50"
-        >
-          {state.kind === "loading" ? "Searching…" : "Search"}
-        </button>
+        {state.kind === "loading" ? (
+          <button
+            type="button"
+            onClick={() => void handleStop()}
+            disabled={stopping}
+            title="Stop this search and keep what it has found so far"
+            className="sg-row inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-50"
+          >
+            <Square className="h-3.5 w-3.5" />
+            {stopping ? "Stopping…" : "Stop"}
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={query.trim().length === 0}
+            className="sg-btn-primary inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition disabled:opacity-50"
+          >
+            Search
+          </button>
+        )}
       </form>
 
       {state.kind === "unavailable" && (
@@ -223,18 +257,25 @@ export function SearchView({ onOpenInIde, onOpenMatch }: SearchViewProps) {
         </div>
       )}
 
-      {state.kind === "results" && (
+      {finalResults && (
         <div className="space-y-4">
           <div className="sg-text-muted flex items-center justify-between text-xs">
             <span>
-              {state.results.matches.length} match
-              {state.results.matches.length === 1 ? "" : "es"} across{" "}
-              {state.results.searchedCheckouts} checkout
-              {state.results.searchedCheckouts === 1 ? "" : "s"}
+              {finalResults.matches.length} match
+              {finalResults.matches.length === 1 ? "" : "es"} across{" "}
+              {finalResults.searchedCheckouts} checkout
+              {finalResults.searchedCheckouts === 1 ? "" : "s"}
+              {state.kind === "stopped" ? " (search stopped early)" : ""}
             </span>
           </div>
 
-          {state.results.truncated && (
+          {state.kind === "stopped" && (
+            <p className="sg-text-muted text-xs">
+              You stopped this search, so checkouts after the one it reached were not searched.
+            </p>
+          )}
+
+          {finalResults.truncated && (
             <div className="flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
               Results were capped — refine your search to see more.
@@ -255,10 +296,10 @@ export function SearchView({ onOpenInIde, onOpenMatch }: SearchViewProps) {
             ))
           )}
 
-          {state.results.unavailableCheckouts.length > 0 && (
+          {finalResults.unavailableCheckouts.length > 0 && (
             <p className="sg-text-faint text-[11px]">
-              {state.results.unavailableCheckouts.length} checkout
-              {state.results.unavailableCheckouts.length === 1 ? "" : "s"} could not be searched
+              {finalResults.unavailableCheckouts.length} checkout
+              {finalResults.unavailableCheckouts.length === 1 ? "" : "s"} could not be searched
               (missing from disk or a boundary violation).
             </p>
           )}
