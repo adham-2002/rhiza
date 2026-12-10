@@ -2938,38 +2938,37 @@ function AppContent({
                         {detail.changedFiles.map((f, idx) => {
                           const checked = selectedPaths.includes(f.path);
                           return (
-                            <li
-                              key={`${f.path}-${idx}`}
-                              className="flex items-start gap-2 rounded sg-canvas px-2.5 py-1.5"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) => {
-                                  if (e.currentTarget.checked) {
-                                    setSelectedPaths((prev) => [...prev, f.path]);
-                                  } else {
-                                    setSelectedPaths((prev) => prev.filter((p) => p !== f.path));
-                                  }
-                                }}
-                                className="mt-0.5 accent-[#25b89a]"
-                              />
-                              <span
-                                className={`shrink-0 rounded px-1 font-semibold ${
-                                  f.conflict
-                                    ? "bg-red-500/20 text-red-600 dark:text-red-300"
+                            <li key={`${f.path}-${idx}`}>
+                              <label className="flex cursor-pointer items-start gap-2 rounded sg-canvas px-2.5 py-1.5 hover:bg-black/5 dark:hover:bg-white/5">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    if (e.currentTarget.checked) {
+                                      setSelectedPaths((prev) => [...prev, f.path]);
+                                    } else {
+                                      setSelectedPaths((prev) => prev.filter((p) => p !== f.path));
+                                    }
+                                  }}
+                                  className="mt-0.5 accent-[#25b89a]"
+                                />
+                                <span
+                                  className={`shrink-0 rounded px-1 font-semibold ${
+                                    f.conflict
+                                      ? "bg-red-500/20 text-red-600 dark:text-red-300"
+                                      : f.untracked
+                                        ? "sg-badge sg-text"
+                                        : "bg-amber-500/20 text-amber-600 dark:text-amber-300"
+                                  }`}
+                                >
+                                  {f.conflict
+                                    ? "!"
                                     : f.untracked
-                                      ? "sg-badge sg-text"
-                                      : "bg-amber-500/20 text-amber-600 dark:text-amber-300"
-                                }`}
-                              >
-                                {f.conflict
-                                  ? "!"
-                                  : f.untracked
-                                    ? "?"
-                                    : `${f.staged ?? "."}${f.unstaged ?? "."}`}
-                              </span>
-                              <bdi className="break-all sg-text">{f.path}</bdi>
+                                      ? "?"
+                                      : `${f.staged ?? "."}${f.unstaged ?? "."}`}
+                                </span>
+                                <bdi className="break-all sg-text">{f.path}</bdi>
+                              </label>
                             </li>
                           );
                         })}
