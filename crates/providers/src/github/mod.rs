@@ -202,6 +202,50 @@ impl ProviderAdapter for GitHubAdapter {
         }])
     }
 
+    fn lookup_repository(
+        &self,
+        account_id: &str,
+        owner_id: &str,
+        slug: &str,
+    ) -> Result<Option<RemoteRepoRecord>, ProviderError> {
+        let base = self.instance.base_url.as_str().trim_end_matches('/');
+        // `personal` is this adapter's stand-in for "the authenticated user's own namespace", so
+        // the login has to be resolved before the repository can be named.
+        let owner = if owner_id == "personal" {
+            let resp = self.transport.execute(HttpRequest {
+                method: "GET",
+                url: format!("{base}/user"),
+                headers: self.auth_headers(account_id)?,
+                body: None,
+            })?;
+            if resp.status != 200 {
+                return Err(Self::map_error(resp.status, &resp.headers, &resp.body));
+            }
+            let user: GhUser = serde_json::from_str(&resp.body).map_err(|_| {
+                ProviderError::Transient("Invalid GitHub /user payload.".to_string())
+            })?;
+            user.login
+        } else {
+            owner_id.to_string()
+        };
+        let resp = self.transport.execute(HttpRequest {
+            method: "GET",
+            url: format!("{base}/repos/{owner}/{slug}"),
+            headers: self.auth_headers(account_id)?,
+            body: None,
+        })?;
+        if resp.status == 404 {
+            return Ok(None);
+        }
+        if resp.status != 200 {
+            return Err(Self::map_error(resp.status, &resp.headers, &resp.body));
+        }
+        let repo: GhRepo = serde_json::from_str(&resp.body).map_err(|_| {
+            ProviderError::Transient("Invalid GitHub repository lookup response.".to_string())
+        })?;
+        Ok(Some(self.to_record(repo)))
+    }
+
     fn create_private(
         &self,
         account_id: &str,

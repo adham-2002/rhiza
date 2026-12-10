@@ -82,6 +82,15 @@ pub trait ProviderAdapter: Send + Sync {
     fn probe(&self, account_id: &str) -> Result<ProviderPrincipal, ProviderError>;
     fn list_page(&self, account_id: &str, cursor: Option<&str>) -> Result<RepoPage, ProviderError>;
     fn list_namespaces(&self, account_id: &str) -> Result<Vec<NamespaceEntry>, ProviderError>;
+    /// Looks up a repository the account can already see, so a create that would collide can be
+    /// reported before anything is created. `Ok(None)` means the provider says it does not exist;
+    /// an `Err` means the question could not be answered and must not be read as "free".
+    fn lookup_repository(
+        &self,
+        account_id: &str,
+        owner_id: &str,
+        slug: &str,
+    ) -> Result<Option<RemoteRepoRecord>, ProviderError>;
     fn create_private(
         &self,
         account_id: &str,
@@ -246,6 +255,81 @@ mod tests {
         assert_eq!(
             adapter.list_page("acc-gh", None).unwrap_err(),
             ProviderError::AuthRequired
+        );
+    }
+
+    #[test]
+    fn lookup_repository_reports_an_existing_repo_and_none_when_the_provider_says_absent() {
+        let repo_json = serde_json::json!({
+            "id": 6001,
+            "full_name": "acme/taken",
+            "name": "taken",
+            "private": true,
+            "archived": false,
+            "fork": false,
+            "default_branch": "main",
+            "html_url": "https://github.com/acme/taken",
+            "clone_url": "https://github.com/acme/taken.git",
+            "ssh_url": "git@github.com:acme/taken.git",
+            "parent": null
+        })
+        .to_string();
+        let transport = MockTransport::new(vec![
+            (
+                "https://api.github.com/repos/acme/taken",
+                HttpResponse {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: repo_json.clone(),
+                },
+            ),
+            (
+                "https://api.github.com/repos/acme/free",
+                HttpResponse {
+                    status: 404,
+                    headers: HashMap::new(),
+                    body: "{\"message\":\"Not Found\"}".to_string(),
+                },
+            ),
+            (
+                "https://api.github.com/user",
+                HttpResponse {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: serde_json::json!({ "id": 7, "login": "octo", "name": null }).to_string(),
+                },
+            ),
+            (
+                "https://api.github.com/repos/octo/taken",
+                HttpResponse {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: repo_json,
+                },
+            ),
+        ]);
+        let creds = Arc::new(InMemoryCredentialStore::default());
+        creds.store_secret("acc-gh", "tok-1").unwrap();
+        let instance = validate_https_instance("https://api.github.com").unwrap();
+        let adapter = GitHubAdapter::new(instance, transport, creds);
+
+        let taken = adapter
+            .lookup_repository("acc-gh", "acme", "taken")
+            .expect("lookup answers");
+        assert_eq!(taken.expect("repository exists").visibility, "private");
+        assert!(
+            adapter
+                .lookup_repository("acc-gh", "acme", "free")
+                .expect("lookup answers")
+                .is_none(),
+            "a 404 must be reported as absent, not as an error"
+        );
+        assert!(
+            adapter
+                .lookup_repository("acc-gh", "personal", "taken")
+                .expect("lookup answers the personal namespace via /user")
+                .is_some(),
+            "the personal namespace must be resolved to the authenticated login"
         );
     }
 

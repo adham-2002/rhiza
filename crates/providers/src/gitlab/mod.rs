@@ -193,6 +193,37 @@ impl ProviderAdapter for GitLabAdapter {
         }])
     }
 
+    fn lookup_repository(
+        &self,
+        account_id: &str,
+        owner_id: &str,
+        slug: &str,
+    ) -> Result<Option<RemoteRepoRecord>, ProviderError> {
+        // GitLab resolves a project by its `namespace/path`; a numeric namespace id cannot be
+        // turned back into that path without another call, so an id-shaped owner is reported as
+        // "could not answer" by returning None only when the path form is available.
+        if owner_id.parse::<u64>().is_ok() {
+            return Ok(None);
+        }
+        let encoded = format!("{owner_id}/{slug}").replace('/', "%2F");
+        let resp = self.transport.execute(HttpRequest {
+            method: "GET",
+            url: format!("{}/projects/{encoded}", self.api_base()),
+            headers: self.auth_headers(account_id)?,
+            body: None,
+        })?;
+        if resp.status == 404 {
+            return Ok(None);
+        }
+        if resp.status != 200 {
+            return Err(Self::map_error(resp.status, &resp.headers));
+        }
+        let project: GlProject = serde_json::from_str(&resp.body).map_err(|_| {
+            ProviderError::Transient("Invalid GitLab project lookup response.".to_string())
+        })?;
+        Ok(Some(self.to_record(project)))
+    }
+
     fn create_private(
         &self,
         account_id: &str,
