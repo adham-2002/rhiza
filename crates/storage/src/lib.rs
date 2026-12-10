@@ -236,6 +236,30 @@ impl Catalog {
         Ok(())
     }
 
+    /// Reads a device-wide key/value preference (e.g. a launcher command template). Not tied to
+    /// any workspace.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, StorageError> {
+        match self.conn.query_row(
+            "SELECT value FROM app_setting WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        ) {
+            Ok(value) => Ok(Some(value)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Upserts a device-wide key/value preference.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        self.conn.execute(
+            "INSERT INTO app_setting (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
     pub fn create_tag(&self, workspace_id: &str, label: &str) -> Result<String, StorageError> {
         let normalized = label.trim().to_lowercase();
         let id = Uuid::new_v4().to_string();
@@ -467,6 +491,36 @@ mod tests {
     }
 
     #[test]
+    fn settings_default_to_none_then_round_trip_and_upsert_overwrites() {
+        let catalog = Catalog::open_in_memory().expect("open catalog");
+
+        assert_eq!(catalog.get_setting("launcher.ide").expect("read"), None);
+
+        catalog
+            .set_setting("launcher.ide", "cursor {path}")
+            .expect("set");
+        assert_eq!(
+            catalog.get_setting("launcher.ide").expect("read"),
+            Some("cursor {path}".to_string())
+        );
+
+        // Setting the same key again overwrites rather than erroring or duplicating.
+        catalog
+            .set_setting("launcher.ide", "subl {path}")
+            .expect("overwrite");
+        assert_eq!(
+            catalog.get_setting("launcher.ide").expect("read"),
+            Some("subl {path}".to_string())
+        );
+
+        // A different key is independent.
+        assert_eq!(
+            catalog.get_setting("launcher.terminal").expect("read"),
+            None
+        );
+    }
+
+    #[test]
     fn cache_ownership_blocks_stale_generation_and_preserves_metadata_on_clear() {
         let mut catalog = Catalog::open_in_memory().expect("open catalog");
         let ws = catalog.create_workspace("Personal", None).expect("ws");
@@ -584,23 +638,18 @@ mod tests {
         assert_eq!(exported.tags[0].id, tag_id);
         drop(reader);
 
-        // Inject a failing migration after creating a table; transaction must roll back cleanly.
-        let failing_migrations = &[
-            Migration {
-                version: 1,
-                name: "001_catalog",
-                sql: include_str!("../migrations/001_catalog.sql"),
-            },
-            Migration {
-                version: 2,
-                name: "002_bad",
-                sql: "CREATE TABLE partial_table (id TEXT PRIMARY KEY); INVALID SQL HERE;",
-            },
-        ];
+        // Inject a failing migration one version past what's already applied; transaction must
+        // roll back cleanly.
+        let failing_migrations = &[Migration {
+            version: migrate::CURRENT_SCHEMA_VERSION + 1,
+            name: "999_bad",
+            sql: "CREATE TABLE partial_table (id TEXT PRIMARY KEY); INVALID SQL HERE;",
+        }];
         let err = migrate::apply_migrations(&mut catalog.conn, failing_migrations);
         assert!(err.is_err(), "expected failing migration to error");
 
-        // Verify partial_table was rolled back and previous schema version 1 is intact.
+        // Verify partial_table was rolled back and the previously-applied schema version is
+        // intact.
         let partial_exists: i64 = catalog
             .connection()
             .query_row(
@@ -611,8 +660,8 @@ mod tests {
             .expect("check rollback");
         assert_eq!(partial_exists, 0);
         assert_eq!(
-            migrate::current_schema_version(catalog.connection()).expect("schema v1"),
-            1
+            migrate::current_schema_version(catalog.connection()).expect("schema version"),
+            migrate::CURRENT_SCHEMA_VERSION
         );
 
         // Preview metadata import conflict detection.
@@ -636,13 +685,13 @@ mod tests {
             future_err,
             Err(StorageError::FutureSchema {
                 found: 99,
-                supported: 1
+                supported: migrate::CURRENT_SCHEMA_VERSION
             })
         ));
 
         // Restore verified backup and confirm notes + tags are recovered.
         let restored_version = restore_verified_backup(&backup_path, &db_path).expect("restore");
-        assert_eq!(restored_version, 1);
+        assert_eq!(restored_version, migrate::CURRENT_SCHEMA_VERSION);
 
         let restored = Catalog::open_readonly(&db_path).expect("reopen restored");
         let recovered = export_metadata(&restored).expect("export recovered");

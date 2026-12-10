@@ -6,6 +6,7 @@ pub mod error;
 pub mod filters;
 pub mod health;
 pub mod identity;
+pub mod launcher;
 pub mod matching;
 pub mod remote_key;
 pub mod report;
@@ -32,6 +33,7 @@ pub use health::{GitToolStatus, HEALTH_SCHEMA_VERSION, HealthResponse};
 pub use identity::{
     AnnotationTargetKind, LocalItemKind, ProviderKind, RemoteDirection, TrustState,
 };
+pub use launcher::LauncherSettings;
 pub use report::{RepoActivitySummary, WeeklyActivityReport};
 pub use search::{SearchMatch, SearchResults};
 pub use status::{CheckoutDetail, CheckoutStatus, CommitSummary, RemoteEntry, StatusFileEntry};
@@ -114,5 +116,6 @@ mod ts_binding_tests {
         assert_binding_matches::<BatchExecutionReport>("BatchExecutionReport.ts");
         assert_binding_matches::<SearchMatch>("SearchMatch.ts");
         assert_binding_matches::<SearchResults>("SearchResults.ts");
+        assert_binding_matches::<LauncherSettings>("LauncherSettings.ts");
     }
 }

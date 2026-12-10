@@ -7,6 +7,8 @@ pub mod dashboard;
 pub mod discovery;
 pub mod health;
 #[cfg(feature = "writes")]
+pub mod launcher;
+#[cfg(feature = "writes")]
 pub mod publish;
 pub mod readonly;
 pub mod report;

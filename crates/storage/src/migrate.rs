@@ -1,7 +1,7 @@
 use crate::StorageError;
 use rusqlite::Connection;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 pub struct Migration {
     pub version: u32,
@@ -9,11 +9,18 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "001_catalog",
-    sql: include_str!("../migrations/001_catalog.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "001_catalog",
+        sql: include_str!("../migrations/001_catalog.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "002_settings",
+        sql: include_str!("../migrations/002_settings.sql"),
+    },
+];
 
 pub fn current_schema_version(conn: &Connection) -> Result<u32, StorageError> {
     let table_exists: i64 = conn.query_row(

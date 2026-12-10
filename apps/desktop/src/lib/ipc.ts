@@ -9,6 +9,7 @@ import type { DashboardSnapshot } from "./bindings/DashboardSnapshot";
 import type { HealthResponse } from "./bindings/HealthResponse";
 import type { IpcError } from "./bindings/IpcError";
 import type { IpcErrorCode } from "./bindings/IpcErrorCode";
+import type { LauncherSettings } from "./bindings/LauncherSettings";
 import type { ManifestKind } from "./bindings/ManifestKind";
 import type { SearchResults } from "./bindings/SearchResults";
 import type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
@@ -28,6 +29,7 @@ export type { HealthResponse } from "./bindings/HealthResponse";
 export type { InventoryRow } from "./bindings/InventoryRow";
 export type { IpcError } from "./bindings/IpcError";
 export type { IpcErrorCode } from "./bindings/IpcErrorCode";
+export type { LauncherSettings } from "./bindings/LauncherSettings";
 export type { ManifestKind } from "./bindings/ManifestKind";
 export type { ProviderAccountSummary } from "./bindings/ProviderAccountSummary";
 export type { ProviderKind } from "./bindings/ProviderKind";
@@ -365,6 +367,26 @@ export type LocalLauncher = "vscode" | "terminal" | "explorer" | "remote";
 
 export function openInLauncher(itemId: string, launcher: LocalLauncher): Promise<void> {
   return invokeTyped<void>("open_in_launcher", { itemId, launcher });
+}
+
+/** Reads the currently configured (or default, if never customized) IDE/terminal/explorer
+ * launcher command templates — e.g. `code.cmd {path}` or `cursor --new-window {path}`. */
+export function getLauncherSettings(): Promise<LauncherSettings> {
+  return invokeTyped<LauncherSettings>("get_launcher_settings");
+}
+
+/** Validates and persists all three launcher command templates. The whole update is rejected if
+ * any one template is empty, unparsable, or missing the required `{path}` placeholder. */
+export function saveLauncherSettings(
+  ideTemplate: string,
+  terminalTemplate: string,
+  explorerTemplate: string,
+): Promise<LauncherSettings> {
+  return invokeTyped<LauncherSettings>("save_launcher_settings", {
+    ideTemplate,
+    terminalTemplate,
+    explorerTemplate,
+  });
 }
 
 export async function pickFolder(): Promise<string | null> {

@@ -88,6 +88,7 @@ import {
 } from "./lib/ipc.ts";
 import { useDashboardStore } from "./lib/store.ts";
 import { RootPicker } from "./features/roots/RootPicker.tsx";
+import { LauncherSettingsPanel } from "./features/settings/LauncherSettingsPanel.tsx";
 import { ActivityView } from "./features/activity/ActivityView.tsx";
 import { QuickSwitcher } from "./features/switcher/QuickSwitcher.tsx";
 import "./App.css";
@@ -1301,6 +1302,8 @@ function AppContent({
                   ).then(() => setActiveNav("all"));
                 }}
               />
+
+              <LauncherSettingsPanel />
 
               {snapshot.roots.length > 0 && (
                 <section className="rounded-lg border sg-border sg-card p-5">

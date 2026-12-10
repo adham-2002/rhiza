@@ -2,7 +2,8 @@ use spidergit_application::writes::ReviewStore;
 use spidergit_application::{LocalInventoryService, OperationScheduler};
 use spidergit_domain::{
     BatchExecutionReport, BulkOperationKind, BulkPreviewRow, CheckoutDetail, CommitPreview,
-    DashboardSnapshot, IpcError, ManifestKind, SearchResults, WeeklyActivityReport,
+    DashboardSnapshot, IpcError, LauncherSettings, ManifestKind, SearchResults,
+    WeeklyActivityReport,
 };
 use std::sync::Arc;
 use tauri::State;
@@ -275,6 +276,23 @@ pub fn execute_batch_operation(
     let job_id = format!("batch:{op:?}:{}", item_ids.len());
     let cancel = scheduler.register_job_token(&job_id);
     inventory.execute_batch_operation(op, &item_ids, &scheduler, &cancel)
+}
+
+#[tauri::command]
+pub fn get_launcher_settings(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+) -> Result<LauncherSettings, IpcError> {
+    inventory.get_launcher_settings()
+}
+
+#[tauri::command]
+pub fn save_launcher_settings(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    ide_template: String,
+    terminal_template: String,
+    explorer_template: String,
+) -> Result<LauncherSettings, IpcError> {
+    inventory.save_launcher_settings(&ide_template, &terminal_template, &explorer_template)
 }
 
 #[tauri::command]

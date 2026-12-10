@@ -1,12 +1,16 @@
 use crate::discovery::{
     DiscoveryServiceError, detach_root, register_root_checked, scan_and_persist_root,
 };
+use crate::launcher::{
+    DEFAULT_EXPLORER_TEMPLATE, DEFAULT_IDE_TEMPLATE, DEFAULT_TERMINAL_TEMPLATE,
+    build_launcher_argv, validate_launcher_template,
+};
 use crate::scheduler::OperationScheduler;
 use crate::writes::{ReviewStore, WriteReviewFingerprint};
 use spidergit_domain::{
     AnnotationTargetKind, CheckoutDetail, CheckoutStatus, CommitPreview, DashboardSnapshot,
-    InventoryRow, IpcError, IpcErrorCode, LocalItemKind, ProviderAccountSummary, ProviderKind,
-    RootSummary, TrustState, WeeklyActivityReport, WorkspaceSummary,
+    InventoryRow, IpcError, IpcErrorCode, LauncherSettings, LocalItemKind, ProviderAccountSummary,
+    ProviderKind, RootSummary, TrustState, WeeklyActivityReport, WorkspaceSummary,
 };
 use spidergit_git::operation::GitOperation;
 use spidergit_git::parsers::parse_log_bytes;
@@ -1002,34 +1006,31 @@ impl LocalInventoryService {
             ));
         }
 
-        let mut cmd = match launcher {
-            "explorer" => {
-                let mut c = std::process::Command::new("explorer.exe");
-                c.arg(&dir);
-                c
-            }
-            "terminal" => {
-                let mut c = std::process::Command::new("wt.exe");
-                c.arg("-d").arg(&dir);
-                c
-            }
-            "vscode" => {
-                let mut c = std::process::Command::new("code.cmd");
-                c.arg(&dir);
-                c
-            }
-            "remote" => {
-                let Some(url) = extract_origin_web_url(&dir) else {
-                    return Err(IpcError::new(
-                        IpcErrorCode::Missing,
-                        "No HTTPS remote URL found for this repository.",
+        if launcher == "remote" {
+            let Some(url) = extract_origin_web_url(&dir) else {
+                return Err(IpcError::new(
+                    IpcErrorCode::Missing,
+                    "No HTTPS remote URL found for this repository.",
+                    false,
+                ));
+            };
+            std::process::Command::new("explorer.exe")
+                .arg(&url)
+                .spawn()
+                .map_err(|_| {
+                    IpcError::new(
+                        IpcErrorCode::Unavailable,
+                        "Launcher 'explorer.exe' was not found on PATH.",
                         false,
-                    ));
-                };
-                let mut c = std::process::Command::new("explorer.exe");
-                c.arg(&url);
-                c
-            }
+                    )
+                })?;
+            return Ok(());
+        }
+
+        let setting_key = match launcher {
+            "explorer" => "launcher.explorer",
+            "terminal" => "launcher.terminal",
+            "vscode" => "launcher.ide",
             _ => {
                 return Err(IpcError::new(
                     IpcErrorCode::InvalidInput,
@@ -1038,7 +1039,12 @@ impl LocalInventoryService {
                 ));
             }
         };
+        let template = self.launcher_template(setting_key)?;
 
+        let argv = build_launcher_argv(&template, &dir)
+            .map_err(|msg| IpcError::new(IpcErrorCode::InvalidInput, msg.to_string(), false))?;
+        let mut cmd = std::process::Command::new(&argv[0]);
+        cmd.args(&argv[1..]);
         cmd.spawn().map_err(|_| {
             IpcError::new(
                 IpcErrorCode::Unavailable,
@@ -1047,6 +1053,57 @@ impl LocalInventoryService {
             )
         })?;
         Ok(())
+    }
+
+    fn launcher_template(&self, setting_key: &str) -> Result<String, IpcError> {
+        let default = match setting_key {
+            "launcher.ide" => DEFAULT_IDE_TEMPLATE,
+            "launcher.terminal" => DEFAULT_TERMINAL_TEMPLATE,
+            "launcher.explorer" => DEFAULT_EXPLORER_TEMPLATE,
+            _ => unreachable!("internal setting key"),
+        };
+        let catalog = self.catalog.lock().expect("catalog lock");
+        Ok(catalog
+            .get_setting(setting_key)
+            .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to read settings.", true))?
+            .unwrap_or_else(|| default.to_string()))
+    }
+
+    /// Reads the currently configured (or default, if never set) launcher command templates.
+    pub fn get_launcher_settings(&self) -> Result<LauncherSettings, IpcError> {
+        Ok(LauncherSettings {
+            ide_template: self.launcher_template("launcher.ide")?,
+            terminal_template: self.launcher_template("launcher.terminal")?,
+            explorer_template: self.launcher_template("launcher.explorer")?,
+        })
+    }
+
+    /// Validates and persists all three launcher command templates. Rejects the whole update if
+    /// any one template is empty, unparsable, or missing the required `{path}` placeholder —
+    /// nothing is partially saved.
+    pub fn save_launcher_settings(
+        &self,
+        ide_template: &str,
+        terminal_template: &str,
+        explorer_template: &str,
+    ) -> Result<LauncherSettings, IpcError> {
+        for template in [ide_template, terminal_template, explorer_template] {
+            validate_launcher_template(template)
+                .map_err(|msg| IpcError::new(IpcErrorCode::InvalidInput, msg.to_string(), false))?;
+        }
+
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let persist = |key: &str, value: &str| {
+            catalog.set_setting(key, value).map_err(|_| {
+                IpcError::new(IpcErrorCode::Internal, "Failed to save settings.", true)
+            })
+        };
+        persist("launcher.ide", ide_template)?;
+        persist("launcher.terminal", terminal_template)?;
+        persist("launcher.explorer", explorer_template)?;
+        drop(catalog);
+
+        self.get_launcher_settings()
     }
 }
 
