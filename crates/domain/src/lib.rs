@@ -24,7 +24,8 @@ pub use batch::{
 };
 pub use commit_review::CommitPreview;
 pub use dashboard::{
-    DashboardSnapshot, InventoryRow, ProviderAccountSummary, RootSummary, WorkspaceSummary,
+    DashboardSnapshot, InventoryRow, ProviderAccountIdentity, ProviderAccountSummary, RootSummary,
+    WorkspaceSummary,
 };
 pub use discovery::{
     DEFAULT_EXCLUSIONS, DEFAULT_SCAN_DEPTH, DiscoveredEntry, DiscoveryIssue, DiscoveryReport,
@@ -111,6 +112,7 @@ mod ts_binding_tests {
         assert_binding_matches::<ProviderKind>("ProviderKind.ts");
         assert_binding_matches::<WorkspaceSummary>("WorkspaceSummary.ts");
         assert_binding_matches::<ProviderAccountSummary>("ProviderAccountSummary.ts");
+        assert_binding_matches::<ProviderAccountIdentity>("ProviderAccountIdentity.ts");
         assert_binding_matches::<RootSummary>("RootSummary.ts");
         assert_binding_matches::<InventoryRow>("InventoryRow.ts");
         assert_binding_matches::<DashboardSnapshot>("DashboardSnapshot.ts");

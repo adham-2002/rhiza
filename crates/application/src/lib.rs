@@ -13,6 +13,8 @@ pub mod health;
 #[cfg(feature = "writes")]
 pub mod launcher;
 #[cfg(feature = "writes")]
+pub mod provider_identity;
+#[cfg(feature = "writes")]
 pub mod publish;
 pub mod readonly;
 pub mod report;

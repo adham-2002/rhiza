@@ -259,6 +259,35 @@ impl LocalInventoryService {
         build_snapshot(&catalog, &ws_id)
     }
 
+    /// The identity a connected account row shows: handle, display name and avatar. The token is
+    /// read from the protected store and never leaves this call.
+    pub fn provider_account_identity(
+        &self,
+        account_id: &str,
+    ) -> Result<spidergit_domain::ProviderAccountIdentity, IpcError> {
+        let (provider, instance_key) = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            let conn = catalog.connection();
+            let mut stmt = conn
+                .prepare("SELECT provider, instance_key FROM account WHERE id = ?1")
+                .map_err(|_| {
+                    IpcError::new(IpcErrorCode::Internal, "Failed to read the account.", true)
+                })?;
+            stmt.query_row([account_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|_| {
+                IpcError::new(
+                    IpcErrorCode::Missing,
+                    "This account is not connected.",
+                    false,
+                )
+            })?
+        };
+        let token = load_protected_token(account_id)?;
+        crate::provider_identity::account_identity(parse_provider(&provider), &instance_key, &token)
+    }
+
     pub fn save_item_annotation(
         &self,
         item_id: &str,

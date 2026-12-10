@@ -5,6 +5,7 @@ import type { BatchExecutionReport } from "./bindings/BatchExecutionReport";
 import type { BatchProgress } from "./bindings/BatchProgress";
 import type { BulkMetadataPatch } from "./bindings/BulkMetadataPatch";
 import type { PushPreview } from "./bindings/PushPreview";
+import type { ProviderAccountIdentity } from "./bindings/ProviderAccountIdentity";
 import type { BulkOperationKind } from "./bindings/BulkOperationKind";
 import type { BulkPreviewRow } from "./bindings/BulkPreviewRow";
 import type { CheckoutDetail } from "./bindings/CheckoutDetail";
@@ -48,6 +49,7 @@ export type { AppearanceBackground } from "./bindings/AppearanceBackground";
 export type { BackgroundSource } from "./bindings/BackgroundSource";
 export type { ManifestKind } from "./bindings/ManifestKind";
 export type { ProviderAccountSummary } from "./bindings/ProviderAccountSummary";
+export type { ProviderAccountIdentity } from "./bindings/ProviderAccountIdentity";
 export type { ProviderKind } from "./bindings/ProviderKind";
 export type { RemoteEntry } from "./bindings/RemoteEntry";
 export type { RepoActivitySummary } from "./bindings/RepoActivitySummary";
@@ -265,6 +267,11 @@ export function connectProviderAccount(
     label,
     token,
   });
+}
+
+/** Who the connected account is: handle, display name and avatar as a data URL. */
+export function getProviderAccountIdentity(accountId: string): Promise<ProviderAccountIdentity> {
+  return invokeTyped<ProviderAccountIdentity>("get_provider_account_identity", { accountId });
 }
 
 export function disconnectProviderAccount(accountId: string): Promise<DashboardSnapshot> {

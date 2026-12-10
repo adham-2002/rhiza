@@ -43,6 +43,16 @@ pub fn connect_provider_account(
     inventory.connect_provider_account(&provider, &instance_url, &label, &token)
 }
 
+/// The handle, display name and avatar for a connected account, read live from the provider with
+/// the stored token. The token itself never crosses the IPC boundary.
+#[tauri::command]
+pub fn get_provider_account_identity(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    account_id: String,
+) -> Result<spidergit_domain::ProviderAccountIdentity, IpcError> {
+    inventory.provider_account_identity(&account_id)
+}
+
 #[tauri::command]
 pub fn disconnect_provider_account(
     inventory: State<'_, Arc<LocalInventoryService>>,

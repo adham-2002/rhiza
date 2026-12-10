@@ -46,6 +46,7 @@ pub fn run() {
             commands::dashboard::switch_workspace,
             commands::dashboard::connect_provider_account,
             commands::dashboard::disconnect_provider_account,
+            commands::dashboard::get_provider_account_identity,
             commands::github_public::probe_github_public,
             commands::github_public::list_github_public_repos,
             commands::github_public::get_github_public_avatar,

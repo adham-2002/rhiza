@@ -22,6 +22,17 @@ pub struct ProviderAccountSummary {
     pub last_success_at: Option<String>,
 }
 
+/// Who a connected provider account is, for the account row: the handle the provider uses, the
+/// display name it reports, and the avatar as a data URL the webview can paint under its CSP.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct ProviderAccountIdentity {
+    pub login: String,
+    pub display_name: String,
+    pub avatar_data_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]

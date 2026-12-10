@@ -65,6 +65,7 @@ import {
   createWorkspace,
   detachRoot,
   disconnectProviderAccount,
+  getProviderAccountIdentity,
   executeBatchOperation,
   fetchAllCheckouts,
   fetchItem,
@@ -115,7 +116,9 @@ import { ActivityView } from "./features/activity/ActivityView.tsx";
 import { SearchView } from "./features/search/SearchView.tsx";
 import { QuickSwitcher } from "./features/switcher/QuickSwitcher.tsx";
 import { ClonePickerModal } from "./features/clone/ClonePickerModal.tsx";
+import type { ProviderAccountIdentity } from "./lib/ipc";
 import { GithubPublicPanel } from "./features/providers/GithubPublicPanel";
+import { ProviderAccountRow } from "./features/providers/ProviderAccountRow";
 import { BackgroundControls } from "./features/settings/BackgroundControls.tsx";
 import { BackgroundLayer } from "./features/shell/BackgroundLayer.tsx";
 import { PublishFormModal } from "./features/publish/PublishFormModal.tsx";
@@ -412,6 +415,10 @@ function AppContent({
   const [provUrl, setProvUrl] = useState("https://api.github.com");
   const [provLabel, setProvLabel] = useState("");
   const [provToken, setProvToken] = useState("");
+  // Who each connected account is on the provider: handle and avatar, read live once per account.
+  const [providerIdentities, setProviderIdentities] = useState<
+    Record<string, ProviderAccountIdentity>
+  >({});
 
   // Inspector commit & notes state
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
@@ -505,6 +512,28 @@ function AppContent({
       // exactly what a fresh install shows.
     }
   }, []);
+
+  const accountIds = (snapshot?.accounts ?? []).map((account) => account.id).join(",");
+
+  useEffect(() => {
+    if (accountIds === "") return;
+    let cancelled = false;
+    void (async () => {
+      for (const accountId of accountIds.split(",")) {
+        if (providerIdentities[accountId]) continue;
+        try {
+          const identity = await getProviderAccountIdentity(accountId);
+          if (cancelled) return;
+          setProviderIdentities((prev) => ({ ...prev, [accountId]: identity }));
+        } catch {
+          // A row without an identity still shows its label and initials; nothing to report.
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [accountIds, providerIdentities]);
 
   useEffect(() => {
     void refreshAppearance();
@@ -1536,37 +1565,18 @@ function AppContent({
                   ) : (
                     <ul className="space-y-2">
                       {snapshot.accounts.map((acc) => (
-                        <li
+                        <ProviderAccountRow
                           key={acc.id}
-                          className="flex items-center justify-between rounded-md border sg-border sg-canvas px-3.5 py-2.5 text-xs"
-                        >
-                          <div className="flex items-center gap-2.5">
-                            {acc.provider === "github" ? (
-                              <Globe className="h-4 w-4 text-[var(--sg-accent)]" />
-                            ) : (
-                              <Cloud className="h-4 w-4 text-purple-400" />
-                            )}
-                            <div>
-                              <p className="font-semibold sg-text-strong">{acc.label}</p>
-                              <p className="font-mono-tabular text-[11px] sg-text-muted">
-                                {acc.provider} · {acc.instanceKey}
-                              </p>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void runMutation(
-                                "Disconnecting…",
-                                () => disconnectProviderAccount(acc.id),
-                                `Disconnected "${acc.label}".`,
-                              );
-                            }}
-                            className="cursor-pointer rounded border sg-border-strong px-2.5 py-1 sg-text-muted hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-300"
-                          >
-                            Disconnect
-                          </button>
-                        </li>
+                          account={acc}
+                          identity={providerIdentities[acc.id] ?? null}
+                          onDisconnect={() => {
+                            void runMutation(
+                              "Disconnecting…",
+                              () => disconnectProviderAccount(acc.id),
+                              `Disconnected "${acc.label}".`,
+                            );
+                          }}
+                        />
                       ))}
                     </ul>
                   )}
