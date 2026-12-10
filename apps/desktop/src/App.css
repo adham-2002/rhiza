@@ -50,6 +50,26 @@
   --sg-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 
+/* Shape and semantic tokens. applyTheme() overwrites every one of these from the theme
+   registry, so a theme can change radius, density, fonts and accent without touching a component. */
+:root {
+  --sg-danger: #ef4444;
+  --sg-warn: #f59e0b;
+  --sg-ok: #34d399;
+  --sg-info: #38bdf8;
+  --sg-tag-1: #a78bfa;
+  --sg-tag-2: #f472b6;
+  --sg-tag-3: #fb923c;
+  --sg-tag-4: #818cf8;
+  --sg-radius: 8px;
+  --sg-row-h: 34px;
+  --sg-card-pad: 16px;
+  --sg-card-border: 1px;
+  --sg-font-sans:
+    "Segoe UI Variable", "Segoe UI", "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  --sg-font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
 html,
 body,
 #root {
@@ -57,14 +77,47 @@ body,
   margin: 0;
   background-color: var(--sg-canvas);
   color: var(--sg-text);
-  font-family:
-    "Segoe UI Variable",
-    "Segoe UI",
-    "IBM Plex Sans",
-    system-ui,
-    -apple-system,
-    sans-serif;
+  font-family: var(--sg-font-sans);
   -webkit-font-smoothing: antialiased;
+}
+
+/* Theme shape: radius, border weight, density and label casing come from the active theme. */
+[data-theme-id] .sg-card {
+  border-radius: var(--sg-radius);
+  border-width: var(--sg-card-border);
+}
+
+[data-theme-id] .sg-card-interactive {
+  padding: var(--sg-card-pad);
+  min-height: var(--sg-card-min-h);
+}
+
+/* A design that wants two or three columns says so as a flag; the grid reads the count. */
+[data-theme-id] .sg-repo-grid {
+  grid-template-columns: repeat(var(--sg-cols), minmax(0, 1fr));
+}
+
+@media (max-width: 1100px) {
+  [data-theme-id] .sg-repo-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+[data-theme-id] .sg-input,
+[data-theme-id] .sg-btn-primary,
+[data-theme-id] .sg-btn-secondary,
+[data-theme-id] .sg-pill,
+[data-theme-id] .sg-badge {
+  border-radius: calc(var(--sg-radius) * 0.75);
+}
+
+[data-theme-id] table tr {
+  height: var(--sg-row-h);
+}
+
+[data-theme-upper="true"] .sg-badge {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .sg-canvas {
@@ -212,17 +265,17 @@ body,
 }
 
 .font-mono-tabular {
-  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-family: var(--sg-font-mono);
   font-variant-numeric: tabular-nums;
 }
 
 .sg-hazard-stripe {
   background-image: repeating-linear-gradient(
     -45deg,
-    #ef4444,
-    #ef4444 3px,
-    #991b1b 3px,
-    #991b1b 6px
+    var(--sg-danger),
+    var(--sg-danger) 3px,
+    color-mix(in srgb, var(--sg-danger) 55%, black) 3px,
+    color-mix(in srgb, var(--sg-danger) 55%, black) 6px
   );
 }
 

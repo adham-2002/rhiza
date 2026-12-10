@@ -15,7 +15,7 @@ function lineClass(line: string): string {
   if (line.startsWith("-") && !line.startsWith("---")) {
     return "text-red-600 dark:text-red-300";
   }
-  if (line.startsWith("@@")) return "text-[#0f9f84]";
+  if (line.startsWith("@@")) return "text-[var(--sg-accent)]";
   return "sg-text";
 }
 

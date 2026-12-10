@@ -1,4 +1,14 @@
 import { create } from "zustand";
+import {
+  DEFAULT_THEME_ID,
+  LIGHT_THEME_ID,
+  THEMES,
+  THEME_STORAGE_KEY,
+  counterpartTheme,
+  getTheme,
+} from "./themes.ts";
+
+export type { ThemeMode } from "./themes.ts";
 
 export type NavSection =
   | "all"
@@ -14,20 +24,26 @@ export type NavSection =
   | "mcp"
   | "settings";
 export type ViewMode = "table" | "grid" | "compact";
-export type ThemeMode = "dark" | "light";
 export type StatusFilter = "all" | "dirty" | "ahead" | "behind" | "stashes" | "issues";
 
 export type SortField = "name" | "branch" | "status";
 export type InspectorTab = "overview" | "changes" | "history" | "remotes" | "notes";
 
-function loadSavedTheme(): ThemeMode {
+function loadSavedThemeId(): string {
   try {
-    const saved = window.localStorage.getItem("spidergit-theme");
-    if (saved === "light" || saved === "dark") return saved;
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved && THEMES.some((theme) => theme.id === saved)) return saved;
   } catch {
     // Ignore storage errors in tests.
   }
-  return "dark";
+  try {
+    // Older builds stored only the mode. Keep whichever side of the switch he was on.
+    const legacy = window.localStorage.getItem("spidergit-theme");
+    if (legacy === "light") return LIGHT_THEME_ID;
+  } catch {
+    // Ignore storage errors.
+  }
+  return DEFAULT_THEME_ID;
 }
 
 function loadSavedView(): ViewMode {
@@ -58,7 +74,7 @@ function loadHiddenIds(): string[] {
 interface DashboardUiState {
   activeNav: NavSection;
   viewMode: ViewMode;
-  theme: ThemeMode;
+  themeId: string;
   selectedGroup: string;
   statusFilter: StatusFilter;
   onlyChangedOrSync: boolean;
@@ -72,6 +88,7 @@ interface DashboardUiState {
   setActiveNav: (nav: NavSection) => void;
   setViewMode: (mode: ViewMode) => void;
   toggleTheme: () => void;
+  setThemeId: (id: string) => void;
   setSelectedGroup: (group: string) => void;
   setStatusFilter: (filter: StatusFilter) => void;
   setOnlyChangedOrSync: (val: boolean) => void;
@@ -87,7 +104,7 @@ interface DashboardUiState {
 const INITIAL_STATE = {
   activeNav: "all" as NavSection,
   viewMode: loadSavedView(),
-  theme: loadSavedTheme(),
+  themeId: loadSavedThemeId(),
   selectedGroup: "all",
   statusFilter: "all" as StatusFilter,
   onlyChangedOrSync: false,
@@ -111,15 +128,26 @@ export const useDashboardStore = create<DashboardUiState>((set) => ({
     }
     set({ viewMode });
   },
+  setThemeId: (id) => {
+    const theme = getTheme(id);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme.id);
+    } catch {
+      // Ignore storage errors.
+    }
+    set({ themeId: theme.id });
+  },
+  // The header switch keeps its old meaning: flip to the other mode, landing on that mode's
+  // first theme. The full list of twenty lives in Settings > Appearance.
   toggleTheme: () =>
     set((state) => {
-      const next: ThemeMode = state.theme === "dark" ? "light" : "dark";
+      const next = counterpartTheme(state.themeId).id;
       try {
-        window.localStorage.setItem("spidergit-theme", next);
+        window.localStorage.setItem(THEME_STORAGE_KEY, next);
       } catch {
         // Ignore storage errors.
       }
-      return { theme: next };
+      return { themeId: next };
     }),
   setSelectedGroup: (selectedGroup) => set({ selectedGroup }),
   setStatusFilter: (statusFilter) => set({ statusFilter }),
@@ -154,7 +182,7 @@ export const useDashboardStore = create<DashboardUiState>((set) => ({
     set({
       ...INITIAL_STATE,
       viewMode: "grid",
-      theme: "dark",
+      themeId: DEFAULT_THEME_ID,
       selectedGroup: "all",
       statusFilter: "all",
       hiddenIds: [],

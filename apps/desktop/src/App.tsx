@@ -97,6 +97,8 @@ import {
   type ManifestKind,
 } from "./lib/ipc.ts";
 import { useDashboardStore } from "./lib/store.ts";
+import { applyTheme, getTheme } from "./lib/themes.ts";
+import { ThemePicker } from "./features/settings/ThemePicker.tsx";
 import { RootPicker } from "./features/roots/RootPicker.tsx";
 import { LauncherSettingsPanel } from "./features/settings/LauncherSettingsPanel.tsx";
 import { ActivityView } from "./features/activity/ActivityView.tsx";
@@ -205,42 +207,42 @@ function formatShortRelativeDate(epoch: number | null, scannedAt: string | null)
 
 const GROUP_PALETTE = [
   {
-    hex: "#38bdf8",
+    hex: "var(--sg-info)",
     text: "text-sky-600 dark:text-sky-400",
     tint: "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30",
   },
   {
-    hex: "#34d399",
+    hex: "var(--sg-ok)",
     text: "text-emerald-600 dark:text-emerald-400",
     tint: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
   },
   {
-    hex: "#a78bfa",
+    hex: "var(--sg-tag-1)",
     text: "text-violet-600 dark:text-violet-400",
     tint: "bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30",
   },
   {
-    hex: "#f59e0b",
+    hex: "var(--sg-warn)",
     text: "text-amber-600 dark:text-amber-400",
     tint: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
   },
   {
-    hex: "#f472b6",
+    hex: "var(--sg-tag-2)",
     text: "text-pink-600 dark:text-pink-400",
     tint: "bg-pink-500/15 text-pink-700 dark:text-pink-300 border-pink-500/30",
   },
   {
-    hex: "#2dd4bf",
+    hex: "var(--sg-accent-hover)",
     text: "text-teal-600 dark:text-teal-400",
     tint: "bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30",
   },
   {
-    hex: "#fb923c",
+    hex: "var(--sg-warn)",
     text: "text-orange-600 dark:text-orange-400",
     tint: "bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30",
   },
   {
-    hex: "#818cf8",
+    hex: "var(--sg-tag-1)",
     text: "text-indigo-600 dark:text-indigo-400",
     tint: "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30",
   },
@@ -272,28 +274,31 @@ function repoHealthSegments(
   const segs: Array<{ color: string; label: string; striped?: boolean }> = [];
   const s = row.status;
   if (row.lastError || row.trust === "quarantined" || (s && s.conflicts > 0)) {
-    segs.push({ color: "#ef4444", label: "attention", striped: true });
+    segs.push({ color: "var(--sg-danger)", label: "attention", striped: true });
   }
   if (s && s.stashCount > 0) {
-    segs.push({ color: "#a78bfa", label: `${s.stashCount} stash` });
+    segs.push({ color: "var(--sg-tag-1)", label: `${s.stashCount} stash` });
   }
   if (s && s.staged + s.unstaged + s.untrackedEntries > 0) {
-    segs.push({ color: "#f59e0b", label: `${s.staged + s.unstaged + s.untrackedEntries} changed` });
+    segs.push({
+      color: "var(--sg-warn)",
+      label: `${s.staged + s.unstaged + s.untrackedEntries} changed`,
+    });
   }
   if (s && (s.ahead ?? 0) > 0) {
-    segs.push({ color: "#38bdf8", label: `${s.ahead} ahead` });
+    segs.push({ color: "var(--sg-info)", label: `${s.ahead} ahead` });
   }
   if (s && (s.behind ?? 0) > 0) {
-    segs.push({ color: "#c084fc", label: `${s.behind} behind` });
+    segs.push({ color: "var(--sg-tag-1)", label: `${s.behind} behind` });
   }
   if (segs.length === 0) {
     if (row.kind === "plain_folder") {
-      segs.push({ color: "#64748b", label: "plain folder" });
+      segs.push({ color: "var(--sg-text-faint)", label: "plain folder" });
     } else if (row.trust === "untrusted") {
       const grpCol = groupColor(parentGroupName(row.displayPath));
       segs.push({ color: grpCol.hex, label: "untrusted — click Trust & scan all" });
     } else {
-      segs.push({ color: "#34d399", label: "synced" });
+      segs.push({ color: "var(--sg-ok)", label: "synced" });
     }
   }
   return segs;
@@ -433,7 +438,7 @@ function AppContent({
   const {
     activeNav,
     viewMode,
-    theme,
+    themeId,
     selectedGroup,
     statusFilter,
     onlyChangedOrSync,
@@ -447,6 +452,7 @@ function AppContent({
     setActiveNav,
     setViewMode,
     toggleTheme,
+    setThemeId,
     setSelectedGroup,
     setStatusFilter,
     setOnlyChangedOrSync,
@@ -458,8 +464,10 @@ function AppContent({
     toggleHidden,
   } = useDashboardStore();
 
+  const theme = getTheme(themeId);
+
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
+    applyTheme(theme);
   }, [theme]);
 
   const didInitRef = useRef(false);
@@ -899,11 +907,14 @@ function AppContent({
   const appVersion = health.kind === "ready" ? health.data.appVersion : "0.1.0";
 
   return (
-    <div data-theme={theme} className="sg-canvas flex h-screen w-screen flex-col overflow-hidden">
+    <div
+      data-theme={theme.mode}
+      className="sg-canvas flex h-screen w-screen flex-col overflow-hidden"
+    >
       {/* Top Application Header Bar */}
       <header className="sg-chrome sg-border relative z-20 flex h-12 shrink-0 items-center justify-between border-b px-4">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#25b89a]/15 text-[#25b89a] ring-1 ring-[#25b89a]/30">
+          <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--sg-accent)]/15 text-[var(--sg-accent)] ring-1 ring-[var(--sg-accent)]/30">
             <Bug className="h-4 w-4" />
           </div>
           <h1 className="sg-text-strong text-sm font-semibold tracking-tight">SpiderGit</h1>
@@ -915,12 +926,12 @@ function AppContent({
         <div className="relative flex items-center gap-2">
           <button
             type="button"
-            title={theme === "dark" ? "Switch to Light mode" : "Switch to Dark mode"}
-            aria-label={theme === "dark" ? "Switch to Light mode" : "Switch to Dark mode"}
+            title={theme.mode === "dark" ? "Switch to Light mode" : "Switch to Dark mode"}
+            aria-label={theme.mode === "dark" ? "Switch to Light mode" : "Switch to Dark mode"}
             onClick={toggleTheme}
             className="sg-text-muted sg-row cursor-pointer rounded-md p-1.5 transition"
           >
-            {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            {theme.mode === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
           <button
             type="button"
@@ -948,7 +959,7 @@ function AppContent({
             onClick={() => setWsMenuOpen((v) => !v)}
             className="sg-btn-secondary ml-1 inline-flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1 text-xs font-medium transition"
           >
-            <span className="flex h-5 w-5 items-center justify-center rounded bg-[#25b89a] text-[11px] font-bold text-[#0e1514]">
+            <span className="flex h-5 w-5 items-center justify-center rounded bg-[var(--sg-accent)] text-[11px] font-bold text-[var(--sg-accent-ink)]">
               {activeWorkspace.label.slice(0, 1).toUpperCase()}
             </span>
             <span>{activeWorkspace.label}</span>
@@ -977,7 +988,7 @@ function AppContent({
                       }`}
                     >
                       <span className="flex items-center gap-2">
-                        <span className="flex h-5 w-5 items-center justify-center rounded bg-[#25b89a]/20 text-[10px] font-bold text-[#0f9f84]">
+                        <span className="flex h-5 w-5 items-center justify-center rounded bg-[var(--sg-accent)]/20 text-[10px] font-bold text-[var(--sg-accent)]">
                           {ws.label.slice(0, 1).toUpperCase()}
                         </span>
                         {ws.label}
@@ -1015,13 +1026,13 @@ function AppContent({
                   value={newWsName}
                   onChange={(e) => setNewWsName(e.currentTarget.value)}
                   placeholder="Workspace name (e.g. Work)"
-                  className="w-full rounded border sg-border-strong sg-canvas px-2.5 py-1 text-xs sg-text-strong placeholder-zinc-500 focus:border-[#25b89a] focus:outline-none"
+                  className="w-full rounded border sg-border-strong sg-canvas px-2.5 py-1 text-xs sg-text-strong placeholder-zinc-500 focus:border-[var(--sg-accent)] focus:outline-none"
                 />
                 <input
                   value={newWsEmail}
                   onChange={(e) => setNewWsEmail(e.currentTarget.value)}
                   placeholder="Author email (optional)"
-                  className="w-full rounded border sg-border-strong sg-canvas px-2.5 py-1 text-xs sg-text-strong placeholder-zinc-500 focus:border-[#25b89a] focus:outline-none"
+                  className="w-full rounded border sg-border-strong sg-canvas px-2.5 py-1 text-xs sg-text-strong placeholder-zinc-500 focus:border-[var(--sg-accent)] focus:outline-none"
                 />
                 <button
                   type="submit"
@@ -1179,7 +1190,7 @@ function AppContent({
                 <span>Providers</span>
               </span>
               {snapshot.accounts.length > 0 && (
-                <span className="font-mono-tabular text-[11px] text-[#0f9f84] dark:text-[#25b89a]">
+                <span className="font-mono-tabular text-[11px] text-[var(--sg-accent)] dark:text-[var(--sg-accent)]">
                   {snapshot.accounts.length}
                 </span>
               )}
@@ -1302,7 +1313,7 @@ function AppContent({
           )}
 
           {actionNotice && (
-            <div className="mb-4 flex items-center gap-2 rounded-md border border-[#25b89a]/40 bg-[#25b89a]/10 px-4 py-2 text-xs text-[#0f9f84]">
+            <div className="mb-4 flex items-center gap-2 rounded-md border border-[var(--sg-accent)]/40 bg-[var(--sg-accent)]/10 px-4 py-2 text-xs text-[var(--sg-accent)]">
               <Check className="h-4 w-4" />
               <span>{actionNotice}</span>
             </div>
@@ -1453,7 +1464,7 @@ function AppContent({
                       >
                         <div className="flex items-center gap-2.5">
                           {acc.provider === "github" ? (
-                            <Globe className="h-4 w-4 text-[#0f9f84]" />
+                            <Globe className="h-4 w-4 text-[var(--sg-accent)]" />
                           ) : (
                             <Cloud className="h-4 w-4 text-purple-400" />
                           )}
@@ -1509,7 +1520,7 @@ function AppContent({
                   {copiedMcp ? "Copied JSON" : "Copy Claude config"}
                 </button>
               </div>
-              <pre className="font-mono-tabular overflow-x-auto rounded-lg border sg-border sg-chrome p-4 text-xs leading-relaxed text-[#0f9f84]">
+              <pre className="font-mono-tabular overflow-x-auto rounded-lg border sg-border sg-chrome p-4 text-xs leading-relaxed text-[var(--sg-accent)]">
                 {MCP_CONFIG_SNIPPET}
               </pre>
             </div>
@@ -1526,34 +1537,10 @@ function AppContent({
 
               <section aria-label="Appearance" className="sg-card rounded-lg border p-5">
                 <h3 className="sg-text-strong mb-3 flex items-center gap-2 text-sm font-semibold">
-                  <Sun className="h-4 w-4 text-[#0f9f84]" />
+                  <Sun className="h-4 w-4 text-[var(--sg-accent)]" />
                   Appearance
                 </h3>
-                <p className="sg-text-muted mb-3 text-xs">
-                  The theme is saved on this machine. The same switch sits in the header.
-                </p>
-                <div className="flex items-center gap-2">
-                  {(["dark", "light"] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      aria-pressed={theme === mode}
-                      onClick={() => {
-                        if (theme !== mode) toggleTheme();
-                      }}
-                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-medium transition ${
-                        theme === mode ? "sg-badge sg-text-strong" : "sg-text-muted sg-row"
-                      }`}
-                    >
-                      {mode === "dark" ? (
-                        <Moon className="h-3.5 w-3.5" />
-                      ) : (
-                        <Sun className="h-3.5 w-3.5" />
-                      )}
-                      {mode === "dark" ? "Dark" : "Light"}
-                    </button>
-                  ))}
-                </div>
+                <ThemePicker activeId={themeId} onSelect={setThemeId} />
               </section>
 
               <LauncherSettingsPanel />
@@ -1561,7 +1548,7 @@ function AppContent({
               {snapshot.roots.length > 0 && (
                 <section className="rounded-lg border sg-border sg-card p-5">
                   <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold sg-text-strong">
-                    <HardDrive className="h-4 w-4 text-[#0f9f84]" />
+                    <HardDrive className="h-4 w-4 text-[var(--sg-accent)]" />
                     Registered roots ({activeWorkspace.label})
                   </h3>
                   {busyAction !== null && (
@@ -1626,7 +1613,7 @@ function AppContent({
                 >
                   {filteredRows.map((row) => {
                     const primary = repoHealthSegments(row)[0] ?? {
-                      color: "#34d399",
+                      color: "var(--sg-ok)",
                       label: "synced",
                     };
                     const isSelected = row.id === selectedItemId;
@@ -1643,7 +1630,7 @@ function AppContent({
                           primary.striped ? "sg-hazard-stripe" : ""
                         } ${
                           isSelected
-                            ? "ring-2 ring-offset-1 ring-[#25b89a]"
+                            ? "ring-2 ring-offset-1 ring-[var(--sg-accent)]"
                             : row.trust === "untrusted"
                               ? "opacity-55 hover:opacity-100"
                               : "opacity-90 hover:opacity-100"
@@ -2038,7 +2025,7 @@ function AppContent({
                         onClick={() => handleSelectRow(row)}
                         style={{ borderLeftColor: col.hex, borderLeftWidth: "3px" }}
                         className={`sg-card sg-card-interactive group relative flex min-h-[180px] cursor-pointer flex-col justify-between overflow-hidden rounded-lg border transition ${
-                          isSelected ? "ring-1 ring-[#25b89a]" : ""
+                          isSelected ? "ring-1 ring-[var(--sg-accent)]" : ""
                         }`}
                       >
                         <div className="space-y-2.5 p-4 pb-3">
@@ -2052,7 +2039,7 @@ function AppContent({
                                   checked={selectedBatchIds.includes(row.id)}
                                   onClick={(e) => e.stopPropagation()}
                                   onChange={() => toggleBatchSelection(row.id)}
-                                  className="shrink-0 accent-[#25b89a]"
+                                  className="shrink-0 accent-[var(--sg-accent)]"
                                 />
                               )}
                               <span
@@ -2449,7 +2436,7 @@ function AppContent({
                             </span>
                           </button>
                           {!collapsedGroups.includes("__pinned__") && (
-                            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+                            <div className="sg-repo-grid grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
                               {pinnedFiltered.map(renderCard)}
                             </div>
                           )}
@@ -2480,7 +2467,7 @@ function AppContent({
                               <span className="font-mono-tabular sg-text-faint">{rows.length}</span>
                             </button>
                             {!isCollapsed && (
-                              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+                              <div className="sg-repo-grid grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
                                 {rows.map(renderCard)}
                               </div>
                             )}
@@ -2511,10 +2498,10 @@ function AppContent({
                               checked={selectedBatchIds.includes(row.id)}
                               onClick={(e) => e.stopPropagation()}
                               onChange={() => toggleBatchSelection(row.id)}
-                              className="shrink-0 accent-[#25b89a]"
+                              className="shrink-0 accent-[var(--sg-accent)]"
                             />
                           )}
-                          <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[#25b89a]" />
+                          <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--sg-accent)]" />
                           <span className="sg-text-strong truncate font-semibold">
                             <bdi>{row.name}</bdi>
                           </span>
@@ -2537,10 +2524,10 @@ function AppContent({
                                 <span className="sg-text-muted">?{s.untrackedEntries}</span>
                               )}
                               {(s.ahead ?? 0) > 0 && (
-                                <span className="text-[#14b8a6]">↑{s.ahead}</span>
+                                <span className="text-[var(--sg-accent)]">↑{s.ahead}</span>
                               )}
                               {(s.behind ?? 0) > 0 && (
-                                <span className="text-[#8b5cf6]">↓{s.behind}</span>
+                                <span className="text-[var(--sg-tag-1)]">↓{s.behind}</span>
                               )}
                             </>
                           ) : (
@@ -2617,14 +2604,14 @@ function AppContent({
                                   ) : (
                                     <ChevronDown className="h-3.5 w-3.5 sg-text-muted" />
                                   )}
-                                  <Folder className="h-3.5 w-3.5 text-[#0f9f84]" />
+                                  <Folder className="h-3.5 w-3.5 text-[var(--sg-accent)]" />
                                   <span className="font-semibold sg-text-strong">{group}</span>
                                   <span className="sg-text-muted">
                                     {rows.length}{" "}
                                     {rows.length === 1 ? "repository" : "repositories"}
                                   </span>
                                   {groupAttention > 0 && (
-                                    <span className="font-medium text-[#dc2626]">
+                                    <span className="font-medium text-[var(--sg-danger)]">
                                       {groupAttention} need attention
                                     </span>
                                   )}
@@ -2666,7 +2653,7 @@ function AppContent({
                                           aria-label={`Select ${row.name}`}
                                           checked={selectedBatchIds.includes(row.id)}
                                           onChange={() => toggleBatchSelection(row.id)}
-                                          className="accent-[#25b89a]"
+                                          className="accent-[var(--sg-accent)]"
                                         />
                                       </td>
                                     )}
@@ -2809,7 +2796,7 @@ function AppContent({
                                     {/* To push */}
                                     <td className="font-mono-tabular px-3 py-2.5">
                                       {s && (s.ahead ?? 0) > 0 ? (
-                                        <span className="font-medium text-[#0f9f84]">
+                                        <span className="font-medium text-[var(--sg-accent)]">
                                           ↑ {s.ahead}
                                         </span>
                                       ) : (
@@ -2820,7 +2807,7 @@ function AppContent({
                                     {/* To pull */}
                                     <td className="font-mono-tabular px-3 py-2.5">
                                       {s && (s.behind ?? 0) > 0 ? (
-                                        <span className="font-medium text-[#a78bfa]">
+                                        <span className="font-medium text-[var(--sg-tag-1)]">
                                           ↓ {s.behind}
                                         </span>
                                       ) : (
@@ -2849,7 +2836,7 @@ function AppContent({
                                                 `Fetched ${row.name}.`,
                                               );
                                             }}
-                                            className="cursor-pointer rounded p-1 sg-text-muted transition sg-row hover:text-[#0f9f84]"
+                                            className="cursor-pointer rounded p-1 sg-text-muted transition sg-row hover:text-[var(--sg-accent)]"
                                           >
                                             <Download className="h-3.5 w-3.5" />
                                           </button>
@@ -2920,7 +2907,7 @@ function AppContent({
                 className="inline-flex cursor-pointer items-center gap-1 rounded border sg-border-strong sg-badge px-2 py-1 text-xs sg-text sg-row"
               >
                 {copiedId === selectedRow.id ? (
-                  <Check className="h-3.5 w-3.5 text-[#0f9f84]" />
+                  <Check className="h-3.5 w-3.5 text-[var(--sg-accent)]" />
                 ) : (
                   <Copy className="h-3.5 w-3.5" />
                 )}
@@ -2943,7 +2930,7 @@ function AppContent({
                 }}
                 className="inline-flex cursor-pointer items-center gap-1 rounded border sg-border-strong sg-badge px-2 py-1 text-xs sg-text sg-row"
               >
-                <Terminal className="h-3.5 w-3.5 text-[#0f9f84]" />
+                <Terminal className="h-3.5 w-3.5 text-[var(--sg-accent)]" />
                 Term
               </button>
               <button
@@ -2984,7 +2971,7 @@ function AppContent({
                         "Branch pushed.",
                       );
                     }}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded bg-[#25b89a]/20 px-2 py-1 text-xs font-medium text-[#0f9f84] ring-1 ring-[#25b89a]/40 hover:bg-[#25b89a]/30"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded bg-[var(--sg-accent)]/20 px-2 py-1 text-xs font-medium text-[var(--sg-accent)] ring-1 ring-[var(--sg-accent)]/40 hover:bg-[var(--sg-accent)]/30"
                   >
                     <Upload className="h-3.5 w-3.5" />
                     Push
@@ -2997,7 +2984,7 @@ function AppContent({
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => setPublishModalOpen(true)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded bg-[#25b89a]/20 px-2 py-1 text-xs font-medium text-[#0f9f84] ring-1 ring-[#25b89a]/40 hover:bg-[#25b89a]/30"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded bg-[var(--sg-accent)]/20 px-2 py-1 text-xs font-medium text-[var(--sg-accent)] ring-1 ring-[var(--sg-accent)]/40 hover:bg-[var(--sg-accent)]/30"
                 >
                   <Cloud className="h-3.5 w-3.5" />
                   Publish…
@@ -3074,7 +3061,7 @@ function AppContent({
                                       setSelectedPaths((prev) => prev.filter((p) => p !== f.path));
                                     }
                                   }}
-                                  className="mt-0.5 accent-[#25b89a]"
+                                  className="mt-0.5 accent-[var(--sg-accent)]"
                                 />
                                 <span
                                   className={`shrink-0 rounded px-1 font-semibold ${
@@ -3127,7 +3114,7 @@ function AppContent({
                           value={commitMsg}
                           onChange={(e) => setCommitMsg(e.currentTarget.value)}
                           placeholder="Commit message (selected files are secret-scanned before commit)"
-                          className="w-full rounded-md border sg-border-strong sg-canvas p-2 text-xs sg-text-strong placeholder-zinc-500 focus:border-[#25b89a] focus:outline-none"
+                          className="w-full rounded-md border sg-border-strong sg-canvas p-2 text-xs sg-text-strong placeholder-zinc-500 focus:border-[var(--sg-accent)] focus:outline-none"
                         />
                         {currentCommitReview !== null && (
                           <CommitReviewPanel
@@ -3195,7 +3182,7 @@ function AppContent({
                           className="rounded-md border sg-border sg-canvas p-2.5 text-xs"
                         >
                           <div className="flex items-center justify-between gap-1.5">
-                            <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-[#0f9f84]">
+                            <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-[var(--sg-accent)]">
                               <GitCommitHorizontal className="h-3.5 w-3.5" />
                               {c.shortOid}
                             </span>
@@ -3264,7 +3251,7 @@ function AppContent({
                     value={noteDraft}
                     onChange={(e) => setNoteDraft(e.currentTarget.value)}
                     placeholder="Add private notes about this repository…"
-                    className="w-full rounded-md border sg-border-strong sg-canvas p-2.5 text-xs sg-text-strong placeholder-zinc-500 focus:border-[#25b89a] focus:outline-none"
+                    className="w-full rounded-md border sg-border-strong sg-canvas p-2.5 text-xs sg-text-strong placeholder-zinc-500 focus:border-[var(--sg-accent)] focus:outline-none"
                   />
                   <button
                     type="submit"

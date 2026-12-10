@@ -177,7 +177,7 @@ export function BatchActionBar({
           aria-label="Operation"
           onChange={(e) => handleOpChange(e.currentTarget.value as BulkOperationKind)}
           disabled={phase.kind === "previewing" || phase.kind === "running"}
-          className="sg-input rounded-md border px-2.5 py-1.5 text-xs transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+          className="sg-input rounded-md border px-2.5 py-1.5 text-xs transition focus:border-[var(--sg-accent)] focus:ring-2 focus:ring-[var(--sg-accent)]/25 focus:outline-none"
         >
           {OPERATIONS.map((o) => (
             <option key={o.value} value={o.value}>
@@ -193,13 +193,13 @@ export function BatchActionBar({
               onChange={(e) => setNoteDraft(e.currentTarget.value)}
               placeholder="Note (blank leaves it unchanged)"
               aria-label="Note to assign"
-              className="sg-input w-64 rounded-md border px-2.5 py-1.5 text-xs transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+              className="sg-input w-64 rounded-md border px-2.5 py-1.5 text-xs transition focus:border-[var(--sg-accent)] focus:ring-2 focus:ring-[var(--sg-accent)]/25 focus:outline-none"
             />
             <select
               value={pinChoice}
               onChange={(e) => setPinChoice(e.currentTarget.value as "keep" | "pin" | "unpin")}
               aria-label="Pin to assign"
-              className="sg-input rounded-md border px-2.5 py-1.5 text-xs transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+              className="sg-input rounded-md border px-2.5 py-1.5 text-xs transition focus:border-[var(--sg-accent)] focus:ring-2 focus:ring-[var(--sg-accent)]/25 focus:outline-none"
             >
               <option value="keep">Leave pin as it is</option>
               <option value="pin">Pin</option>

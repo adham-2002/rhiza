@@ -136,7 +136,7 @@ export function PublishFormModal({
       >
         <div className="mb-4 flex items-center justify-between">
           <h2 className="sg-text-strong flex items-center gap-2 text-sm font-semibold">
-            <Cloud className="h-4 w-4 text-[#0f9f84]" />
+            <Cloud className="h-4 w-4 text-[var(--sg-accent)]" />
             Publish &quot;{row.name}&quot;
           </h2>
           <button
@@ -215,7 +215,7 @@ export function PublishFormModal({
                   id="publish-manifest"
                   value={manifest}
                   onChange={(e) => setManifest(e.currentTarget.value as ManifestKind)}
-                  className="sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+                  className="sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[var(--sg-accent)] focus:ring-2 focus:ring-[var(--sg-accent)]/25 focus:outline-none"
                 >
                   {MANIFEST_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -237,7 +237,7 @@ export function PublishFormModal({
                 id="publish-account"
                 value={accountId}
                 onChange={(e) => setAccountId(e.currentTarget.value)}
-                className="sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+                className="sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[var(--sg-accent)] focus:ring-2 focus:ring-[var(--sg-accent)]/25 focus:outline-none"
               >
                 {providerAccounts.map((acc) => (
                   <option key={acc.id} value={acc.id}>
@@ -259,7 +259,7 @@ export function PublishFormModal({
                 value={ownerId}
                 onChange={(e) => setOwnerId(e.currentTarget.value)}
                 placeholder="your-username or org-name"
-                className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+                className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[var(--sg-accent)] focus:ring-2 focus:ring-[var(--sg-accent)]/25 focus:outline-none"
               />
             </div>
 
@@ -274,7 +274,7 @@ export function PublishFormModal({
                 id="publish-slug"
                 value={repoSlug}
                 onChange={(e) => setRepoSlug(e.currentTarget.value)}
-                className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+                className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[var(--sg-accent)] focus:ring-2 focus:ring-[var(--sg-accent)]/25 focus:outline-none"
               />
             </div>
 

@@ -254,7 +254,7 @@ export function ActivityView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
-            <Activity className="h-4 w-4 text-[#25b89a]" />
+            <Activity className="h-4 w-4 text-[var(--sg-accent)]" />
             <h2 className="sg-text-strong text-base font-semibold tracking-tight">
               Activity · last 14 days
             </h2>
@@ -358,7 +358,9 @@ export function ActivityView({
                     title={`${b.label}: ${b.total} repos`}
                     style={{ width: `${size}px`, height: `${size}px` }}
                     className={`rounded-full transition ${
-                      b.total > 0 ? "bg-[#f59e0b]/80 dark:bg-[#fb923c]/80" : "sg-badge"
+                      b.total > 0
+                        ? "bg-[var(--sg-warn)]/80 dark:bg-[var(--sg-warn)]/80"
+                        : "sg-badge"
                     }`}
                   />
                 );

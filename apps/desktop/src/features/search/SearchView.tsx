@@ -186,7 +186,7 @@ export function SearchView({ onOpenInIde, onOpenMatch }: SearchViewProps) {
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
             placeholder="Search for a literal string or regex…"
-            className="font-mono-tabular sg-input w-full rounded-md border py-2 pl-9 pr-3 text-sm transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+            className="font-mono-tabular sg-input w-full rounded-md border py-2 pl-9 pr-3 text-sm transition focus:border-[var(--sg-accent)] focus:ring-2 focus:ring-[var(--sg-accent)]/25 focus:outline-none"
           />
         </div>
         <label className="sg-text-muted flex shrink-0 cursor-pointer items-center gap-1.5 text-xs">
@@ -194,7 +194,7 @@ export function SearchView({ onOpenInIde, onOpenMatch }: SearchViewProps) {
             type="checkbox"
             checked={regexMode}
             onChange={(e) => setRegexMode(e.currentTarget.checked)}
-            className="accent-[#25b89a]"
+            className="accent-[var(--sg-accent)]"
           />
           Regex
         </label>

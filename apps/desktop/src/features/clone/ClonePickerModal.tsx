@@ -50,7 +50,7 @@ export function ClonePickerModal({ roots, busy, onClone, onClose }: ClonePickerM
       >
         <div className="mb-4 flex items-center justify-between">
           <h2 className="sg-text-strong flex items-center gap-2 text-sm font-semibold">
-            <GitBranch className="h-4 w-4 text-[#0f9f84]" />
+            <GitBranch className="h-4 w-4 text-[var(--sg-accent)]" />
             Clone a repository
           </h2>
           <button
@@ -77,7 +77,7 @@ export function ClonePickerModal({ roots, busy, onClone, onClose }: ClonePickerM
                 id="clone-root"
                 value={rootId}
                 onChange={(e) => setRootId(e.currentTarget.value)}
-                className="sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+                className="sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[var(--sg-accent)] focus:ring-2 focus:ring-[var(--sg-accent)]/25 focus:outline-none"
               >
                 {roots.map((r) => (
                   <option key={r.id} value={r.id}>
@@ -100,7 +100,7 @@ export function ClonePickerModal({ roots, busy, onClone, onClose }: ClonePickerM
               value={folderName}
               onChange={(e) => setFolderName(e.currentTarget.value)}
               placeholder="my-project"
-              className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+              className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[var(--sg-accent)] focus:ring-2 focus:ring-[var(--sg-accent)]/25 focus:outline-none"
             />
           </div>
 
@@ -113,7 +113,7 @@ export function ClonePickerModal({ roots, busy, onClone, onClose }: ClonePickerM
               value={sourceUrl}
               onChange={(e) => setSourceUrl(e.currentTarget.value)}
               placeholder="https://github.com/owner/repo.git"
-              className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+              className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[var(--sg-accent)] focus:ring-2 focus:ring-[var(--sg-accent)]/25 focus:outline-none"
             />
           </div>
 

@@ -55,7 +55,7 @@ export function RootPicker({ existingRoots, onRegister, onRemove }: RootPickerPr
   return (
     <section aria-label="Root registration" className="sg-card rounded-lg border p-6">
       <div className="mb-5 flex items-start gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#25b89a]/15 text-[#0f9f84] ring-1 ring-[#25b89a]/30">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--sg-accent)]/15 text-[var(--sg-accent)] ring-1 ring-[var(--sg-accent)]/30">
           <FolderPlus className="h-5 w-5" />
         </div>
         <div>
@@ -86,7 +86,7 @@ export function RootPicker({ existingRoots, onRegister, onRemove }: RootPickerPr
                 placeholder={
                   existingRoots.length > 0 ? "Add another root path…" : "C:\\Dev or W:\\work"
                 }
-                className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+                className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[var(--sg-accent)] focus:ring-2 focus:ring-[var(--sg-accent)]/25 focus:outline-none"
               />
               <button
                 type="button"
@@ -112,14 +112,14 @@ export function RootPicker({ existingRoots, onRegister, onRemove }: RootPickerPr
               max={8}
               value={depth}
               onChange={(e) => setDepth(Number(e.currentTarget.value) || 3)}
-              className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[#25b89a] focus:ring-2 focus:ring-[#25b89a]/25 focus:outline-none"
+              className="font-mono-tabular sg-input w-full rounded-md border px-3 py-2 text-sm transition focus:border-[var(--sg-accent)] focus:ring-2 focus:ring-[var(--sg-accent)]/25 focus:outline-none"
             />
           </div>
         </div>
 
         <div className="sg-text-muted flex flex-wrap items-center gap-1.5 text-xs">
           <span className="inline-flex items-center gap-1">
-            <ShieldCheck className="h-3.5 w-3.5 text-[#0f9f84]" />
+            <ShieldCheck className="h-3.5 w-3.5 text-[var(--sg-accent)]" />
             Default exclusions:
           </span>
           {DEFAULT_EXCLUSIONS.map((ex) => (
