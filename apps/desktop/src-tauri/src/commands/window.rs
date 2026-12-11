@@ -3,26 +3,11 @@ use tauri::WebviewWindow;
 /// Ask Windows for a blurred backdrop behind the window. Windows 11 gives acrylic; where that is
 /// unavailable we try mica, and where neither is available we say "none" so the UI can tell the
 /// truth instead of showing a control that does nothing.
-/// Appends one line to a diagnostic file beside the user's temp directory. A release build has no
-/// console, so without this a refused material is invisible from the outside.
-fn log_backdrop(line: &str) {
-    use std::io::Write;
-    let dir = std::env::var("TEMP").unwrap_or_else(|_| ".".to_string());
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(format!("{dir}\\rhiza-backdrop.log"))
-    {
-        let _ = writeln!(file, "{line}");
-    }
-}
-
 #[tauri::command]
 pub fn set_window_backdrop(window: WebviewWindow, material: String) -> String {
     if material != "acrylic" {
         let _ = window_vibrancy::clear_acrylic(&window);
         let _ = window_vibrancy::clear_mica(&window);
-        log_backdrop(&format!("material {material}: cleared"));
         return "none".to_string();
     }
 
@@ -30,31 +15,23 @@ pub fn set_window_backdrop(window: WebviewWindow, material: String) -> String {
     // blur, which is what a maximised Clear window looked like on this machine. Try the older
     // blur-behind accent first: it is the one that actually lets the desktop through there.
     if window_vibrancy::apply_blur(&window, Some((0, 0, 0, 0))).is_ok() {
-        log_backdrop("blur applied");
         return "blur".to_string();
     }
-    log_backdrop("blur refused, trying acrylic");
 
     // A release build reaches this command before Windows has finished compositing the window,
     // and the material is refused for a window that is not ready yet. Retry briefly instead of
     // reporting "none" and falling back to an opaque surface for the rest of the session.
     for attempt in 0..8 {
-        match window_vibrancy::apply_acrylic(&window, Some((0, 0, 0, 0))) {
-            Ok(()) => {
-                log_backdrop(&format!("acrylic applied on attempt {attempt}"));
-                return "acrylic".to_string();
-            }
-            Err(err) => log_backdrop(&format!("acrylic attempt {attempt} refused: {err}")),
+        if window_vibrancy::apply_acrylic(&window, Some((0, 0, 0, 0))).is_ok() {
+            return "acrylic".to_string();
         }
         if attempt < 7 {
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
     }
     if window_vibrancy::apply_mica(&window, Some(true)).is_ok() {
-        log_backdrop("acrylic refused, mica applied");
         return "mica".to_string();
     }
-    log_backdrop("acrylic and mica both refused");
     "none".to_string()
 }
 

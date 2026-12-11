@@ -2,6 +2,17 @@
 
 All notable changes to Rhiza are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.1.4] - 2026-12-11
+
+### Fixed
+
+- The Clear theme shows the desktop on Windows 10. Windows accepts both the acrylic and the blur-behind material on Windows 10 22H2 and composites either as a flat opaque sheet, with transparency effects on and with the tint alpha at zero, so nothing the app asked the system for could ever show. The app now reads the wallpaper Windows is painting and paints it inside the window, behind the shell, which works on any Windows build and does not depend on a system setting.
+- Frost and Tint now visibly change the backdrop, because the picture they act on is finally there: Frost blurs the wallpaper and Tint lays the theme's ink over it.
+
+### Changed
+
+- The system material is still requested, but only as an enhancement; the painted wallpaper is what the window shows.
+
 ## [0.1.3] - 2026-12-11
 
 ### Fixed
