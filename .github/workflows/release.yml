@@ -35,6 +35,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
+          # The Tauri app lives in apps/desktop. Without this, tauri-action runs from the
+          # repository root, where the app config's beforeBuildCommand (`pnpm build`) has no
+          # script to run, so the build died before it started.
+          projectPath: apps/desktop
           tagName: ${{ github.ref_name }}
           releaseName: "Rhiza ${{ github.ref_name }}"
           releaseBody: |

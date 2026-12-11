@@ -356,19 +356,36 @@ mod tests {
         // stores the long form, so compare canonical paths rather than the raw strings.
         let expected =
             std::fs::canonicalize(&final_path).expect("canonicalize the cloned checkout");
-        let registered = snapshot.rows.iter().any(|row| {
-            std::fs::canonicalize(&row.display_path)
-                .map(|path| path == expected)
-                .unwrap_or(false)
-        });
+        // Report what each side actually was when this fails on a machine whose temp directory is
+        // reached through an 8.3 short name, so the next reader is not left guessing which half
+        // of the comparison went wrong.
+        let mut registered = false;
+        let mut rows_seen: Vec<String> = Vec::new();
+        for row in &snapshot.rows {
+            let canonical = std::fs::canonicalize(&row.display_path);
+            rows_seen.push(format!(
+                "{} (canonical: {})",
+                row.display_path,
+                canonical
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().to_string())
+                    .unwrap_or_else(|err| format!("<{err}>"))
+            ));
+            if canonical.map(|path| path == expected).unwrap_or(false) {
+                registered = true;
+            }
+        }
         assert!(
             registered,
-            "cloned checkout must be registered and appear in the snapshot (expected {expected:?}, rows: {:?})",
-            snapshot
-                .rows
-                .iter()
-                .map(|row| row.display_path.clone())
-                .collect::<Vec<_>>()
+            "cloned checkout must be registered and appear in the snapshot (expected {}, dest root listing {:?}, rows: {:?})",
+            expected.to_string_lossy(),
+            std::fs::read_dir(&dest_root)
+                .map(|entries| entries
+                    .filter_map(|entry| entry.ok())
+                    .map(|entry| entry.file_name().to_string_lossy().to_string())
+                    .collect::<Vec<_>>())
+                .unwrap_or_default(),
+            rows_seen
         );
         let cloned_row = snapshot
             .rows
