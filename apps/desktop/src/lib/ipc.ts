@@ -548,6 +548,11 @@ export async function pickFolder(): Promise<string | null> {
   }
 }
 
+/** The picture Windows is painting on the desktop, as a data URL (empty string when there is none). */
+export function getDesktopWallpaper(): Promise<string> {
+  return invokeTyped<string>("get_desktop_wallpaper");
+}
+
 /** The device-wide backdrop choice, resolved against what is actually on disk. */
 export function getAppearanceBackground(): Promise<AppearanceBackground> {
   return invokeTyped<AppearanceBackground>("get_appearance_background");

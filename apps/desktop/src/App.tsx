@@ -70,6 +70,7 @@ import {
   fetchAllCheckouts,
   fetchItem,
   getAppearanceBackground,
+  getDesktopWallpaper,
   getBackgroundImage,
   getCheckoutDetail,
   getDashboardSnapshot,
@@ -755,6 +756,37 @@ function AppContent({
   const backdropSource: BackgroundSource = appearance.source;
   const wantsPaintedBackdrop = theme.flags.backdrop === "acrylic";
 
+  // The wallpaper Windows is painting, loaded so the app can paint the same picture inside the
+  // window. The system material is only an enhancement: on Windows 10 it composites as a flat
+  // sheet, so the painted layer is what actually shows the desktop through.
+  const [wallpaperUrl, setWallpaperUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!wantsPaintedBackdrop || backdropSource !== "desktop") {
+      return;
+    }
+    let alive = true;
+    const load = () => {
+      getDesktopWallpaper()
+        .then((url) => {
+          if (alive) setWallpaperUrl(url === "" ? null : url);
+        })
+        .catch(() => {
+          /* Nothing to paint: the theme's own surfaces stay as they are. */
+        });
+    };
+    load();
+    // A slideshow or a new picture changes the desktop while the app is open, so refresh when the
+    // window comes back to the front and on a slow timer rather than showing a stale one for hours.
+    const onFocus = () => load();
+    window.addEventListener("focus", onFocus);
+    const timer = window.setInterval(load, 60000);
+    return () => {
+      alive = false;
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(timer);
+    };
+  }, [wantsPaintedBackdrop, backdropSource]);
+
   useEffect(() => {
     applyTheme(theme);
     // The OS draws the caption bar above a transparent window, so it has to wear the theme's own
@@ -1257,7 +1289,7 @@ function AppContent({
             backdropSource === "image"
               ? ((appearance.imageAvailable ? backgroundImageUrl : null) ??
                 DEFAULT_BACKGROUND_IMAGE)
-              : null
+              : wallpaperUrl
           }
         />
       )}

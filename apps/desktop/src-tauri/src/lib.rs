@@ -84,6 +84,7 @@ pub fn run() {
             commands::dashboard::get_launcher_settings,
             commands::dashboard::save_launcher_settings,
             commands::window::set_window_backdrop,
+            commands::window::get_desktop_wallpaper,
             commands::window::set_window_caption
         ])
         .run(tauri::generate_context!())

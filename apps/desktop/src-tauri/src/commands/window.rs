@@ -3,20 +3,58 @@ use tauri::WebviewWindow;
 /// Ask Windows for a blurred backdrop behind the window. Windows 11 gives acrylic; where that is
 /// unavailable we try mica, and where neither is available we say "none" so the UI can tell the
 /// truth instead of showing a control that does nothing.
+/// Appends one line to a diagnostic file beside the user's temp directory. A release build has no
+/// console, so without this a refused material is invisible from the outside.
+fn log_backdrop(line: &str) {
+    use std::io::Write;
+    let dir = std::env::var("TEMP").unwrap_or_else(|_| ".".to_string());
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("{dir}\\rhiza-backdrop.log"))
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
 #[tauri::command]
 pub fn set_window_backdrop(window: WebviewWindow, material: String) -> String {
     if material != "acrylic" {
         let _ = window_vibrancy::clear_acrylic(&window);
         let _ = window_vibrancy::clear_mica(&window);
+        log_backdrop(&format!("material {material}: cleared"));
         return "none".to_string();
     }
 
-    if window_vibrancy::apply_acrylic(&window, Some((18, 18, 18, 40))).is_ok() {
-        return "acrylic".to_string();
+    // Windows 10 renders ACCENT_ENABLE_ACRYLICBLURBEHIND as a flat sheet rather than a see-through
+    // blur, which is what a maximised Clear window looked like on this machine. Try the older
+    // blur-behind accent first: it is the one that actually lets the desktop through there.
+    if window_vibrancy::apply_blur(&window, Some((0, 0, 0, 0))).is_ok() {
+        log_backdrop("blur applied");
+        return "blur".to_string();
+    }
+    log_backdrop("blur refused, trying acrylic");
+
+    // A release build reaches this command before Windows has finished compositing the window,
+    // and the material is refused for a window that is not ready yet. Retry briefly instead of
+    // reporting "none" and falling back to an opaque surface for the rest of the session.
+    for attempt in 0..8 {
+        match window_vibrancy::apply_acrylic(&window, Some((0, 0, 0, 0))) {
+            Ok(()) => {
+                log_backdrop(&format!("acrylic applied on attempt {attempt}"));
+                return "acrylic".to_string();
+            }
+            Err(err) => log_backdrop(&format!("acrylic attempt {attempt} refused: {err}")),
+        }
+        if attempt < 7 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
     }
     if window_vibrancy::apply_mica(&window, Some(true)).is_ok() {
+        log_backdrop("acrylic refused, mica applied");
         return "mica".to_string();
     }
+    log_backdrop("acrylic and mica both refused");
     "none".to_string()
 }
 
@@ -138,4 +176,66 @@ mod tests {
         assert_eq!(parse_hex(""), None);
         assert_eq!(parse_hex("FFFFFF"), None);
     }
+}
+
+/// The picture Windows is painting on the desktop, returned as a data URL so the webview can paint
+/// the same wallpaper behind its own panels. The system material is only an enhancement: Windows 10
+/// composites it as a flat sheet, so this painted layer is what actually lets the desktop show.
+#[tauri::command]
+pub fn get_desktop_wallpaper() -> Result<String, String> {
+    use base64::Engine as _;
+    let Some(path) = desktop_wallpaper_path() else {
+        return Ok(String::new());
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) => return Err(format!("reading the desktop wallpaper failed: {err}")),
+    };
+    if bytes.is_empty() {
+        return Ok(String::new());
+    }
+    let mime = if path.to_lowercase().ends_with(".png") {
+        "image/png"
+    } else {
+        "image/jpeg"
+    };
+    Ok(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    ))
+}
+
+/// Where Windows keeps the picture it is painting right now. `TranscodedWallpaper` is the copy it
+/// writes for the current desktop, so it follows a slideshow or a Spotlight image that leaves no
+/// plain path anywhere; `CachedFiles` holds the per-monitor copies, newest first.
+fn desktop_wallpaper_path() -> Option<String> {
+    let appdata = std::env::var("APPDATA").ok()?;
+    let themes = std::path::Path::new(&appdata)
+        .join("Microsoft")
+        .join("Windows")
+        .join("Themes");
+    let transcoded = themes.join("TranscodedWallpaper");
+    if transcoded.is_file() {
+        return Some(transcoded.to_string_lossy().to_string());
+    }
+    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    if let Ok(entries) = std::fs::read_dir(themes.join("CachedFiles")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+                continue;
+            };
+            if newest
+                .as_ref()
+                .map(|(seen, _)| modified > *seen)
+                .unwrap_or(true)
+            {
+                newest = Some((modified, path));
+            }
+        }
+    }
+    newest.map(|(_, path)| path.to_string_lossy().to_string())
 }
