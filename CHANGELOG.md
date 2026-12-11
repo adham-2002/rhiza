@@ -2,6 +2,18 @@
 
 All notable changes to Rhiza are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-11
+
+### Fixed
+
+- The theme now reaches every surface. The static token defaults were scoped to the shell element, which re-declared them inside the app and shadowed the variables the theme sets at runtime, so switching a theme only changed the font.
+- Native controls follow the theme accent instead of the browser's default blue, which is what the range slider and checkboxes were using.
+- A window that cannot take an OS backdrop paints the theme's own opaque surfaces instead of showing the webview's white, so the Clear theme no longer turns the page white on a machine that refuses the material.
+
+### Added
+
+- A colour check that fails the build when a colour literal appears outside the token layer, wired into `pnpm lint` and therefore into CI.
+
 ## [0.1.1] - 2026-12-11
 
 The app is now called Rhiza.
