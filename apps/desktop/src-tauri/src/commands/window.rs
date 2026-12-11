@@ -241,7 +241,8 @@ fn battery_saver() -> bool {
 #[cfg(windows)]
 fn composition_enabled() -> bool {
     let mut enabled = 0i32;
-    let ok = unsafe { windows_sys::Win32::Graphics::Dwm::DwmIsCompositionEnabled(&mut enabled) } == 0;
+    let ok =
+        unsafe { windows_sys::Win32::Graphics::Dwm::DwmIsCompositionEnabled(&mut enabled) } == 0;
     ok && enabled != 0
 }
 
