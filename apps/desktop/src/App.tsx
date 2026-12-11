@@ -755,7 +755,6 @@ function AppContent({
   const backdropSource: BackgroundSource = appearance.source;
   const wantsPaintedBackdrop = theme.flags.backdrop === "acrylic";
 
-
   useEffect(() => {
     applyTheme(theme);
     // The OS draws the caption bar above a transparent window, so it has to wear the theme's own
