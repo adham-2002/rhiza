@@ -1,0 +1,39 @@
+# Changelog
+
+All notable changes to Rhiza are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
+
+## [0.1.1] - 2026-12-11
+
+The app is now called Rhiza.
+
+### Changed
+
+- Renamed the app to Rhiza: window title, installer and build names, in-app strings, README and docs. Package names follow (`rhiza`, `@rhiza/desktop`).
+- New identity palette on the Clear theme and the app chrome: Ink `#0B0D10`, Surface `#14171C`, Line `#232A33`, Paper `#E9EDF2`, Accent `#B6E05B`.
+- New app icon and header mark, generated from the supplied artwork.
+- The bundle identifier stays `com.spidergit.desktop` on purpose, so existing settings, themes and stored provider tokens keep working.
+
+### Fixed
+
+- Choosing "Desktop" as the window background crashed the app: the appearance record was written into the dashboard snapshot cache, and the next render read a missing field. Non-snapshot mutations no longer replace the snapshot.
+
+### Added
+
+- An error boundary, so one failing component shows a recovery screen instead of a blank window.
+- The clone review now names selected repositories that the current filter hides.
+
+## [0.1.0] - 2026-12-10
+
+First working build.
+
+### Added
+
+- Repository inventory: scan a folder tree, detect checkouts and plain folders, and keep the state per repository.
+- Dashboard with the repository health strip, stat filters, group tags, grid and table views.
+- Repository detail: branch, upstream, ahead/behind, staged, unstaged, untracked, conflicts, stashes and recent commits.
+- Activity view with a 14-day chart, top authors and per-group distribution.
+- Search across repository names, paths, branches and tags.
+- Provider accounts for GitHub and GitLab, with DPAPI-encrypted tokens, plus public GitHub browsing without a token.
+- Clone with a review step, per-repository progress and git's own failure message per repository.
+- 21 themes, including a transparent Clear theme with acrylic backdrop, tint and frost controls.
+- Read-only MCP server exposing the inventory to MCP clients.

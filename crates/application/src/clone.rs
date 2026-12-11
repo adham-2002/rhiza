@@ -569,24 +569,23 @@ pub fn build_clone_preview(
         let duplicate = seen.contains(&lowered);
         seen.push(lowered);
 
-        let (state, action, detail, suggestion) = if let Some(problem) =
-            folder_name_problem(&candidate.folder_name)
-        {
-            (
-                CloneRowState::InvalidName,
-                CloneRowAction::Skip,
-                problem,
-                None,
-            )
-        } else if duplicate {
-            (
-                CloneRowState::DuplicateInBatch,
-                CloneRowAction::Skip,
-                "Another selected repository would use the same folder name.".to_string(),
-                Some(free_folder_name(root_path, &candidate.folder_name)),
-            )
-        } else if destination.exists() {
-            match origin_url(&destination) {
+        let (state, action, detail, suggestion) =
+            if let Some(problem) = folder_name_problem(&candidate.folder_name) {
+                (
+                    CloneRowState::InvalidName,
+                    CloneRowAction::Skip,
+                    problem,
+                    None,
+                )
+            } else if duplicate {
+                (
+                    CloneRowState::DuplicateInBatch,
+                    CloneRowAction::Skip,
+                    "Another selected repository would use the same folder name.".to_string(),
+                    Some(free_folder_name(root_path, &candidate.folder_name)),
+                )
+            } else if destination.exists() {
+                match origin_url(&destination) {
                 Some(url) if same_remote(&url, &candidate.source_url) => (
                     CloneRowState::AlreadyPresent,
                     CloneRowAction::Skip,
@@ -607,14 +606,14 @@ pub fn build_clone_preview(
                     Some(free_folder_name(root_path, &candidate.folder_name)),
                 ),
             }
-        } else {
-            (
-                CloneRowState::New,
-                CloneRowAction::Clone,
-                "New folder; this will clone here.".to_string(),
-                None,
-            )
-        };
+            } else {
+                (
+                    CloneRowState::New,
+                    CloneRowAction::Clone,
+                    "New folder; this will clone here.".to_string(),
+                    None,
+                )
+            };
 
         rows.push(ClonePreviewRow {
             external_id: candidate.external_id.clone(),
