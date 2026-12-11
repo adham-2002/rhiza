@@ -12,6 +12,7 @@ All notable changes to Rhiza are recorded here. The format follows [Keep a Chang
 ### Changed
 
 - With a theme that paints its own surface, the Background and Glass controls are disabled and say why, instead of looking live and doing nothing.
+
 ## [0.1.2] - 2026-12-11
 
 ### Fixed
