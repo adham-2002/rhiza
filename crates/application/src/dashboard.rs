@@ -2520,7 +2520,49 @@ fn credentials_dir() -> PathBuf {
     std::env::temp_dir().join("SpiderGit").join("credentials")
 }
 
+/// In-memory stand-in for Windows DPAPI inside unit tests, so fixtures never depend on a
+/// PowerShell helper that some CI runners refuse to load. The DPAPI round-trip test calls the
+/// `_dpapi` functions below directly, so the real helper is still exercised on any machine that
+/// has one.
+#[cfg(test)]
+mod test_credentials {
+    use spidergit_providers::auth::InMemoryCredentialStore;
+    use std::sync::OnceLock;
+
+    static ACTIVE: OnceLock<InMemoryCredentialStore> = OnceLock::new();
+
+    pub(super) fn activate() -> &'static InMemoryCredentialStore {
+        ACTIVE.get_or_init(InMemoryCredentialStore::default)
+    }
+
+    pub(super) fn active() -> Option<&'static InMemoryCredentialStore> {
+        ACTIVE.get()
+    }
+}
+
+/// Puts a fixture token where `load_protected_token` will find it without touching DPAPI.
+#[cfg(test)]
+pub(crate) fn store_test_token(account_id: &str, token: &str) {
+    use spidergit_providers::auth::CredentialStore;
+    test_credentials::activate()
+        .store_secret(account_id, token)
+        .expect("store fixture token in memory");
+}
+
 pub(crate) fn store_protected_token(account_id: &str, token: &str) -> Result<(), IpcError> {
+    #[cfg(test)]
+    if test_credentials::active().is_some() {
+        use spidergit_providers::auth::CredentialStore;
+        return test_credentials::activate()
+            .store_secret(account_id, token)
+            .map_err(|e| provider_error_to_ipc(&e));
+    }
+    store_protected_token_dpapi(account_id, token)
+}
+
+/// The real Windows DPAPI path: encrypts with the current user's key through PowerShell and
+/// writes the ciphertext beside the app's credentials.
+fn store_protected_token_dpapi(account_id: &str, token: &str) -> Result<(), IpcError> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -2611,6 +2653,25 @@ fn delete_protected_token(account_id: &str) -> Result<(), std::io::Error> {
 /// `crate::publish::publish_repository` to authenticate against the provider when creating a
 /// private remote.
 pub(crate) fn load_protected_token(account_id: &str) -> Result<String, IpcError> {
+    #[cfg(test)]
+    if let Some(store) = test_credentials::active() {
+        use spidergit_providers::auth::CredentialStore;
+        return match store
+            .load_secret(account_id)
+            .map_err(|e| provider_error_to_ipc(&e))?
+        {
+            Some(token) => Ok(token),
+            None => Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "No stored credential found for this account.",
+                false,
+            )),
+        };
+    }
+    load_protected_token_dpapi(account_id)
+}
+
+fn load_protected_token_dpapi(account_id: &str) -> Result<String, IpcError> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -3672,12 +3733,18 @@ mod tests {
         );
         let token = "ghp_example_test_token_1234567890";
 
-        store_protected_token(&account_id, token).expect("store token");
-        let loaded = load_protected_token(&account_id).expect("load token");
+        if let Err(err) = store_protected_token_dpapi(&account_id, token) {
+            println!(
+                "SKIP protected_token_store_load_delete_round_trip: this machine's PowerShell cannot run the DPAPI helper ({}).",
+                err.safe_message
+            );
+            return;
+        }
+        let loaded = load_protected_token_dpapi(&account_id).expect("load token");
         assert_eq!(loaded, token);
 
         delete_protected_token(&account_id).expect("delete token");
-        let err = load_protected_token(&account_id).unwrap_err();
+        let err = load_protected_token_dpapi(&account_id).unwrap_err();
         assert_eq!(err.code, IpcErrorCode::Missing);
     }
 

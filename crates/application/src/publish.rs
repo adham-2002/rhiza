@@ -706,8 +706,7 @@ mod tests {
         let service = LocalInventoryService::open_in_memory().expect("open service");
         let item_id = register_plain_folder(&service, &root, &folder);
         let account_id = "acc-preview";
-        crate::dashboard::store_protected_token(account_id, "fake-token-for-tests")
-            .expect("store fixture token");
+        crate::dashboard::store_test_token(account_id, "fake-token-for-tests");
         {
             let catalog = service.catalog.lock().expect("catalog lock");
             catalog
@@ -1050,8 +1049,7 @@ mod tests {
         run_git(&["commit", "-m", "first"]);
 
         let account_id = format!("acc-{label}");
-        crate::dashboard::store_protected_token(&account_id, "fake-token-for-tests")
-            .expect("store fixture token");
+        crate::dashboard::store_test_token(&account_id, "fake-token-for-tests");
         {
             let catalog = service.catalog.lock().expect("catalog lock");
             catalog
