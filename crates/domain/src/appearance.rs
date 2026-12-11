@@ -55,7 +55,7 @@ pub fn resolve_background(
 ) -> AppearanceBackground {
     let source = source_key
         .and_then(BackgroundSource::from_key)
-        .unwrap_or(BackgroundSource::Image);
+        .unwrap_or(BackgroundSource::Desktop);
     let image_path = stored_path
         .map(str::trim)
         .filter(|path| !path.is_empty())
@@ -84,12 +84,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_fresh_install_paints_the_default_picture() {
+    fn a_fresh_install_shows_the_desktop() {
         let resolved = resolve_background(None, None, false);
-        assert_eq!(resolved.source, BackgroundSource::Image);
+        assert_eq!(resolved.source, BackgroundSource::Desktop);
         assert_eq!(resolved.image_path, None);
         assert!(!resolved.image_available);
-        assert!(resolved.using_default_image);
+        assert!(!resolved.using_default_image);
         assert_eq!(resolved.note, None);
     }
 
@@ -124,9 +124,9 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_stored_source_falls_back_to_image_mode() {
+    fn an_unknown_stored_source_falls_back_to_desktop_mode() {
         let resolved = resolve_background(Some("hologram"), None, false);
-        assert_eq!(resolved.source, BackgroundSource::Image);
+        assert_eq!(resolved.source, BackgroundSource::Desktop);
     }
 
     #[test]
