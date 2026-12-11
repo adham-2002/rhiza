@@ -45,17 +45,17 @@ pnpm dev
 
 ## Build and test commands
 
-| Command | What it does |
-| --- | --- |
-| `pnpm dev` | dev server plus the desktop window |
-| `pnpm build` | typecheck and build the frontend into `apps/desktop/dist` |
-| `pnpm typecheck` | `tsc --noEmit` |
-| `pnpm lint` | ESLint plus a Prettier check |
-| `pnpm test` | frontend unit tests (Vitest) |
-| `cargo fmt --all` | format Rust |
-| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | Rust lints, warnings are errors |
-| `cargo test --workspace --all-features` | Rust tests |
-| `pnpm tauri build --bundles nsis` | release build plus the Windows installer |
+| Command                                                                | What it does                                              |
+| ---------------------------------------------------------------------- | --------------------------------------------------------- |
+| `pnpm dev`                                                             | dev server plus the desktop window                        |
+| `pnpm build`                                                           | typecheck and build the frontend into `apps/desktop/dist` |
+| `pnpm typecheck`                                                       | `tsc --noEmit`                                            |
+| `pnpm lint`                                                            | ESLint plus a Prettier check                              |
+| `pnpm test`                                                            | frontend unit tests (Vitest)                              |
+| `cargo fmt --all`                                                      | format Rust                                               |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | Rust lints, warnings are errors                           |
+| `cargo test --workspace --all-features`                                | Rust tests                                                |
+| `pnpm tauri build --bundles nsis`                                      | release build plus the Windows installer                  |
 
 Run the same set before you open a pull request; CI runs exactly these and a red run blocks the merge.
 

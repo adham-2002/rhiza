@@ -1,1 +1,2 @@
+* text=auto eol=lf
 crates/git/tests/fixtures/** -text
