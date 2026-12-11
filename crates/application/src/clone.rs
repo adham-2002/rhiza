@@ -387,10 +387,18 @@ mod tests {
                 .unwrap_or_default(),
             rows_seen
         );
+        // The runner reports its temp directory through an 8.3 short name while the inventory
+        // stores the long form, so this lookup compares canonical paths for the same reason the
+        // registration check above does. Comparing the raw strings passes on this machine and
+        // fails on the runner.
         let cloned_row = snapshot
             .rows
             .iter()
-            .find(|r| r.display_path == final_path.to_string_lossy())
+            .find(|row| {
+                std::fs::canonicalize(&row.display_path)
+                    .map(|path| path == expected)
+                    .unwrap_or(false)
+            })
             .expect("cloned row present");
         assert_eq!(cloned_row.trust, TrustState::Trusted);
 
