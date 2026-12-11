@@ -216,7 +216,7 @@ async function invokeTyped<T>(command: string, args?: Record<string, unknown>): 
  * the fallback), or to clear it. Resolves to the material the OS actually applied, or "none" when
  * the runtime cannot do an OS backdrop at all, so the UI can say which one it got.
  */
-export function setWindowBackdrop(material: "acrylic" | "none"): Promise<string> {
+export function setWindowBackdrop(material: "acrylic" | "clear" | "none"): Promise<string> {
   return invokeTyped<string>("set_window_backdrop", { material });
 }
 

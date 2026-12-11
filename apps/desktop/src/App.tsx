@@ -700,7 +700,7 @@ function AppContent({
   } = useDashboardStore();
 
   const theme = getTheme(themeId);
-  const [backdrop, setBackdrop] = useState<"acrylic" | "mica" | "blur" | "none">("none");
+  const [backdrop, setBackdrop] = useState<"clear" | "none">("none");
   // What the transparent window paints behind itself: a picture the app owns (image mode), or the
   // Windows acrylic material (desktop mode). The backend resolves a moved or deleted picture into
   // a note plus the shipped default, so this state never has to guess.
@@ -756,7 +756,6 @@ function AppContent({
 
   const backdropSource: BackgroundSource = appearance.source;
   const wantsPaintedBackdrop = theme.flags.backdrop === "acrylic";
-  const appliedMaterialRef = useRef<string | null>(null);
 
   // Windows can withhold the blur entirely (transparency effects off, a remote session, battery
   // saver). The app can detect which applies and say so, instead of leaving a black slab that
@@ -793,22 +792,14 @@ function AppContent({
     ).catch(() => {
       /* Older Windows builds ignore caption colours; the caption keeps system colours. */
     });
-    // Only desktop mode asks Windows for the acrylic material; image mode paints its own picture
-    // and clears any material so the two never stack.
-    const wantsAcrylic = theme.flags.backdrop === "acrylic" && backdropSource === "desktop";
-    setWindowBackdrop(wantsAcrylic ? "acrylic" : "none")
+    // Desktop mode asks for a plain see-through window ("clear"), not a Windows material: Windows 11
+    // acrylic is a luminance-remapped grey slab that never reads as transparency, so the desktop
+    // showed as a flat dark panel. Frost is drawn by the app as a haze layer over the see-through
+    // window instead. Image mode paints its own picture and clears any material so they never stack.
+    const wantsClear = theme.flags.backdrop === "acrylic" && backdropSource === "desktop";
+    setWindowBackdrop(wantsClear ? "clear" : "none")
       .then((applied) => {
-        let resolved: "acrylic" | "mica" | "blur" | "none" =
-          applied === "acrylic" || applied === "mica" || applied === "blur" ? applied : "none";
-        // A second request can be refused while the material from the first is still in place.
-        // Keeping the earlier answer stops the UI painting its own opaque sheet over a window that
-        // is already transparent.
-        if (resolved === "none" && wantsAcrylic && appliedMaterialRef.current !== null) {
-          resolved = appliedMaterialRef.current as "acrylic" | "mica" | "blur";
-        }
-        if (resolved !== "none") {
-          appliedMaterialRef.current = resolved;
-        }
+        const resolved: "clear" | "none" = applied === "clear" ? "clear" : "none";
         setBackdrop(resolved);
         // The theme asks for glass whether or not Windows granted it. Record what the window
         // actually got, so the stylesheet can paint opaque surfaces when there is nothing to see

@@ -15,6 +15,7 @@ export function BackgroundLayer({ imageUrl }: BackgroundLayerProps) {
       {imageUrl !== null && (
         <div className="sg-backdrop-image" style={{ backgroundImage: `url("${imageUrl}")` }} />
       )}
+      <div className="sg-backdrop-haze" />
     </div>
   );
 }

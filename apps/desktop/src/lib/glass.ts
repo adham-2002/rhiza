@@ -54,4 +54,7 @@ export function applyGlass(settings: GlassSettings, root?: HTMLElement | null): 
   const next = normalizeGlass(settings);
   target.style.setProperty("--sg-glass-tint", String(next.tint / 100));
   target.style.setProperty("--sg-glass-frost", `${next.frost}px`);
+  // Over a see-through window Frost cannot blur the desktop, so it becomes a white haze: 0px is
+  // none, the 32px maximum is a 60% haze.
+  target.style.setProperty("--sg-glass-haze", String((next.frost / 32) * 0.6));
 }

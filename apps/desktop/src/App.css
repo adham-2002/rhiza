@@ -80,6 +80,20 @@ html[data-backdrop="on"],
   );
 }
 
+/* Frost over a see-through window: the desktop cannot be blurred from inside the app, so Frost is a
+   white haze that grows with the slider. Only the Clear/Desktop window uses it; Image mode blurs
+   its own picture instead. */
+.sg-backdrop-haze {
+  display: none;
+}
+
+[data-backdrop-applied="clear"] .sg-backdrop-haze {
+  display: block;
+  position: absolute;
+  inset: 0;
+  background-color: color-mix(in srgb, white calc(var(--sg-glass-haze, 0) * 100%), transparent);
+}
+
 .sg-backdrop-image {
   position: absolute;
   /* Barely oversized: enough that a blurred edge never shows at the window border, small enough

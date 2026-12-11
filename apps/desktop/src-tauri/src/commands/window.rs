@@ -14,6 +14,20 @@ pub fn set_window_backdrop(window: WebviewWindow, material: String) -> String {
     let mut last = LAST_MATERIAL
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // "clear" is a plain see-through window: no Windows material at all, so the desktop shows
+    // through crisply. Windows 11 acrylic is a luminance-remapped grey slab that never reads as
+    // transparency, so Clear uses this path. The frame still has to reach over the client area
+    // first, otherwise the web content sits on a solid sheet; that is the same sequence that was
+    // verified to make the desktop visible (extend the frame, then drop the material).
+    if material == "clear" {
+        if windows_build_number() >= 22000 {
+            let _ = apply_system_backdrop(&window);
+        }
+        let _ = window_vibrancy::clear_acrylic(&window);
+        let _ = window_vibrancy::clear_mica(&window);
+        *last = None;
+        return "clear".to_string();
+    }
     if material != "acrylic" {
         let _ = window_vibrancy::clear_acrylic(&window);
         let _ = window_vibrancy::clear_mica(&window);
@@ -312,6 +326,17 @@ fn apply_system_backdrop(window: &WebviewWindow) -> bool {
             &dark as *const i32 as *const core::ffi::c_void,
             4,
         );
+    }
+    // The system backdrop only paints where the frame reaches, so extend it over the whole client
+    // area; without this the material is accepted but the web content still sits on a solid sheet.
+    let margins = windows_sys::Win32::UI::Controls::MARGINS {
+        cxLeftWidth: -1,
+        cxRightWidth: -1,
+        cyTopHeight: -1,
+        cyBottomHeight: -1,
+    };
+    unsafe {
+        windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(hwnd, &margins);
     }
     let backdrop: i32 = DWMSBT_TRANSIENTWINDOW;
     let result = unsafe {

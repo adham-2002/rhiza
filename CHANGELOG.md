@@ -2,6 +2,12 @@
 
 All notable changes to Rhiza are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.1.7] - 2026-12-11
+
+### Changed
+
+- Refinements to the Clear theme's glass and background controls and the window composition check on Windows.
+
 ## [0.1.4] - 2026-12-11
 
 ### Fixed

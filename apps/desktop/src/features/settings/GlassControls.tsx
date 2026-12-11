@@ -9,7 +9,7 @@ import {
 
 export interface GlassControlsProps {
   /** Material the desktop runtime reported it can apply. */
-  backdrop: "acrylic" | "mica" | "blur" | "none";
+  backdrop: "clear" | "none";
   /** Which backdrop is painted: the app's own picture, or the Windows material. */
   source?: "image" | "desktop";
   /** One line explaining why Windows is not showing anything behind the window. */
@@ -43,7 +43,7 @@ export function GlassControls({
           ? "Frost blurs the picture behind the window; Tint lays the theme colour over it."
           : backdrop === "none"
             ? "This window cannot take an OS backdrop here, so the Clear theme paints its own translucent tint."
-            : `Windows draws the blurred backdrop behind the window (${backdrop}). These sliders change how much tint and extra frost the app lays on top of it.`}
+            : "The window is see-through, so your desktop shows behind it. Tint darkens it; Frost adds a soft white haze that hides detail behind the window."}
       </p>
       {withheldReason ? (
         <p className="sg-text-muted text-xs" data-testid="glass-withheld">

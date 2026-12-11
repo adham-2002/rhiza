@@ -91,8 +91,8 @@ export function BackgroundControls({
         </div>
       ) : (
         <p className="sg-text-muted text-xs">
-          Windows draws its own blurred acrylic material behind the window. Frost and tint still
-          apply on top of it.
+          Your desktop shows through the window. Tint darkens it, and Frost adds a soft white haze
+          that hides detail behind the window.
         </p>
       )}
 

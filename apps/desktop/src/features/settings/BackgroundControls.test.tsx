@@ -69,7 +69,7 @@ describe("BackgroundControls", () => {
 
   it("explains the desktop backdrop instead of offering a picture", () => {
     renderControls({ source: "desktop" });
-    expect(screen.getByText(/Windows draws its own blurred acrylic material/i)).toBeInTheDocument();
+    expect(screen.getByText(/Your desktop shows through the window/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Choose image/i })).not.toBeInTheDocument();
   });
 });
