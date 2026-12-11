@@ -161,6 +161,17 @@ type HealthState =
   | { readonly kind: "ready"; readonly data: HealthResponse }
   | { readonly kind: "error"; readonly error: IpcError };
 
+/**
+ * True only for a value shaped like a dashboard snapshot. Mutations are not all snapshots: the
+ * appearance and background ones return their own records, and writing those into the snapshot
+ * cache left the dashboard without `roots`, which threw on the next render and blanked the window.
+ */
+function isDashboardSnapshot(value: unknown): value is DashboardSnapshot {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Partial<DashboardSnapshot>;
+  return Array.isArray(candidate.roots) && Array.isArray(candidate.rows);
+}
+
 const EMPTY_SNAPSHOT: DashboardSnapshot = {
   activeWorkspaceId: "",
   workspaces: [],
@@ -772,7 +783,7 @@ function AppContent({
   const loadSnapshot = useCallback(async () => {
     try {
       const data = await snapshotLoader();
-      if (mountedRef.current) {
+      if (mountedRef.current && isDashboardSnapshot(data)) {
         queryClient.setQueryData(["dashboardSnapshot"], data);
         setUpdatedLabel(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
       }
@@ -1058,7 +1069,9 @@ function AppContent({
     try {
       const updated = await mutation.mutateAsync(fn);
       if (mountedRef.current) {
-        queryClient.setQueryData(["dashboardSnapshot"], updated);
+        if (isDashboardSnapshot(updated)) {
+          queryClient.setQueryData(["dashboardSnapshot"], updated);
+        }
         setUpdatedLabel(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
         if (successNotice) {
           setActionNotice(successNotice);
