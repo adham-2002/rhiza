@@ -51,6 +51,10 @@ body,
 /* Clear theme: one layer sits behind the whole window and carries both the picture and the tint.
    The shell itself (sidebar, top bar, content, status bar) paints nothing, so the transparency
    covers the entire window instead of only the centre column, and the tint is never stacked twice. */
+/* The document element paints the pre-paint canvas colour, and the theme's tokens are written on
+   the shell rather than on :root, so without this rule the html element alone keeps an opaque
+   sheet over everything and the material behind the window can never be seen. */
+html[data-backdrop="on"],
 [data-backdrop="on"] body,
 [data-backdrop="on"] #root {
   background-color: transparent;
