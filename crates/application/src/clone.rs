@@ -352,12 +352,23 @@ mod tests {
                 .contains("staging")),
             "no staging directory should remain after a successful clone"
         );
+        // The runner reports its temp directory through an 8.3 short name while the inventory
+        // stores the long form, so compare canonical paths rather than the raw strings.
+        let expected =
+            std::fs::canonicalize(&final_path).expect("canonicalize the cloned checkout");
+        let registered = snapshot.rows.iter().any(|row| {
+            std::fs::canonicalize(&row.display_path)
+                .map(|path| path == expected)
+                .unwrap_or(false)
+        });
         assert!(
+            registered,
+            "cloned checkout must be registered and appear in the snapshot (expected {expected:?}, rows: {:?})",
             snapshot
                 .rows
                 .iter()
-                .any(|r| r.display_path == final_path.to_string_lossy()),
-            "cloned checkout must be registered and appear in the snapshot"
+                .map(|row| row.display_path.clone())
+                .collect::<Vec<_>>()
         );
         let cloned_row = snapshot
             .rows

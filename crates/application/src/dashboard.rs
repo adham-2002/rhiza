@@ -3707,6 +3707,10 @@ mod tests {
 
     fn setup_single_checkout_service(root: &Path) -> (LocalInventoryService, String) {
         init_repo_with_one_commit(root);
+        // A CI runner has no global git identity. Give the fixture repository its own so the
+        // commits the application makes are attributable to the fixture, not to the host.
+        run_git_in(root, &["config", "user.name", "Rhiza Fixture"]);
+        run_git_in(root, &["config", "user.email", "fixture@example.invalid"]);
         let service = LocalInventoryService::open_in_memory().expect("open service");
         let item_id = {
             let catalog = service.catalog.lock().expect("catalog lock");
