@@ -9,7 +9,7 @@ import {
 
 export interface GlassControlsProps {
   /** Material the desktop runtime reported it can apply. */
-  backdrop: "acrylic" | "mica" | "none";
+  backdrop: "acrylic" | "mica" | "blur" | "none";
   /** Which backdrop is painted: the app's own picture, or the Windows material. */
   source?: "image" | "desktop";
   onChange?: (settings: GlassSettings) => void;
