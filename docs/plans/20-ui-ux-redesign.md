@@ -1,6 +1,6 @@
 # 20 · Desktop UI/UX Redesign
 
-**Goal** Elevate SpiderGit from a functional prototype into a polished, high-craft, Windows-native dark developer desktop app (Linear / Raycast / GitHub Desktop caliber).
+**Goal** Elevate Rhiza from a functional prototype into a polished, high-craft, Windows-native dark developer desktop app (Linear / Raycast / GitHub Desktop caliber).
 
 **Requires** [06](06-dashboard.md) · [19](19-release.md)
 

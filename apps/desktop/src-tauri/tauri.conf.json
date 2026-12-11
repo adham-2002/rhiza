@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SpiderGit",
+  "productName": "Rhiza",
   "version": "0.1.0",
   "identifier": "com.spidergit.desktop",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "SpiderGit",
+        "title": "Rhiza",
         "width": 1100,
         "height": 720,
         "minWidth": 640,

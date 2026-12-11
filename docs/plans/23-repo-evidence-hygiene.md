@@ -13,7 +13,7 @@ already listed in `docs/plans/README.md`.
 
 ## Problem
 
-- `SpiderGit.rar` (7.5 MiB, ~97% of the repository's tracked bytes) has been committed since the
+- `Rhiza.rar` (7.5 MiB, ~97% of the repository's tracked bytes) has been committed since the
   initial commit and is a redundant snapshot of content already present in the working tree.
 - `run_process_bounded` raised a hard `RunError::OutputTruncated` whenever a Git subprocess's
   stdout or stderr crossed its safety-bound byte limit — even though `parse_status_porcelain_v2_z`
@@ -28,7 +28,7 @@ already listed in `docs/plans/README.md`.
 
 ## 23.1 · Repository hygiene
 
-- [x] Remove `SpiderGit.rar` from the tracked working tree (`git rm --cached`) and add `*.rar`,
+- [x] Remove `Rhiza.rar` from the tracked working tree (`git rm --cached`) and add `*.rar`,
       `*.zip`, `*.7z` to `.gitignore`. (Purging it from git *history* would require rewriting and
       force-pushing `main`, which is a destructive operation on shared history — explicitly not
       done without separate explicit authorization; noted as a known limitation.)

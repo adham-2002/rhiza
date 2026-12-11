@@ -51,5 +51,5 @@ Default deny until opt-in. Validate each call against current grants. Never acce
 Example client configuration after building, with paths to replace
 
 ```json
-{"mcpServers":{"spidergit":{"command":"C:/Tools/SpiderGit/spidergit-mcp.exe","args":[]}}}
+{"mcpServers":{"spidergit":{"command":"C:/Tools/Rhiza/spidergit-mcp.exe","args":[]}}}
 ```

@@ -1,4 +1,4 @@
-# SpiderGit
+# Rhiza
 
 Windows-first local project organizer built as a Rust-Centric Modular Monolith. Tauri 2, React, strict TypeScript, TanStack Query, Zustand, Rust, SQLite, Git CLI and standalone Rust MCP (`rmcp` over stdio).
 

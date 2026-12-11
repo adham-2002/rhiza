@@ -1,5 +1,5 @@
 {
-  "name": "spidergit",
+  "name": "rhiza",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -9,7 +9,7 @@
     "pnpm": ">=10.0.0"
   },
   "scripts": {
-    "dev": "pnpm --filter @spidergit/desktop tauri dev",
+    "dev": "pnpm --filter @rhiza/desktop tauri dev",
     "verify:plan": "node scripts/verify-plan.mjs",
     "typecheck": "pnpm -r typecheck",
     "lint": "pnpm lint:eslint && pnpm lint:format",
@@ -19,7 +19,7 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:integration": "node scripts/run-integration-tests.mjs",
-    "desktop:build": "pnpm --filter @spidergit/desktop tauri build"
+    "desktop:build": "pnpm --filter @rhiza/desktop tauri build"
   },
   "devDependencies": {
     "@eslint/js": "9.39.4",

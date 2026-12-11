@@ -25,7 +25,7 @@ export class ErrorBoundary extends Component<
 
   override componentDidCatch(error: unknown, info: ErrorInfo) {
     // Keep the component stack in the devtools console for whoever is debugging.
-    console.error("SpiderGit view error", error, info.componentStack);
+    console.error("Rhiza view error", error, info.componentStack);
   }
 
   override render() {
@@ -35,8 +35,8 @@ export class ErrorBoundary extends Component<
         <div className="max-w-xl space-y-3 rounded-lg border sg-border sg-canvas p-5">
           <h1 className="text-sm font-semibold sg-text-strong">This screen stopped working</h1>
           <p className="text-xs sg-text-muted">
-            SpiderGit caught an error instead of closing. Your repositories were not touched. The
-            rest of the app is still running underneath; reloading the window brings the view back.
+            Rhiza caught an error instead of closing. Your repositories were not touched. The rest
+            of the app is still running underneath; reloading the window brings the view back.
           </p>
           <p className="break-words rounded border sg-border p-2 font-mono-tabular text-[11px] sg-text-muted">
             {this.state.message}

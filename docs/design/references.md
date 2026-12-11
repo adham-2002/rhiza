@@ -1,6 +1,6 @@
 # Primary references
 
-The uploaded SpiderGit-Plan.md.txt is the product baseline. The following official references anchor workflow structure, status parsing and inventory semantics. Recheck versions and permissions during implementation.
+The uploaded Rhiza-Plan.md.txt is the product baseline. The following official references anchor workflow structure, status parsing and inventory semantics. Recheck versions and permissions during implementation.
 
 - [Claude Code common workflows](https://code.claude.com/docs/en/common-workflows) — Plan Mode and execution workflow.
 - [Claude Code skills](https://code.claude.com/docs/en/skills) — project directories, arguments and manual invocation.

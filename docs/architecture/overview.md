@@ -1,6 +1,6 @@
-# SpiderGit Architecture Overview
+# Rhiza Architecture Overview
 
-SpiderGit is a Windows-first, local-first project organizer built as a **Rust-Centric Modular Monolith** with a **Tauri 2 + React + TypeScript** desktop shell and a standalone **Rust MCP** stdio executable.
+Rhiza is a Windows-first, local-first project organizer built as a **Rust-Centric Modular Monolith** with a **Tauri 2 + React + TypeScript** desktop shell and a standalone **Rust MCP** stdio executable.
 
 ## Crate Topology
 
