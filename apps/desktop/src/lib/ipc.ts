@@ -548,6 +548,18 @@ export async function pickFolder(): Promise<string | null> {
   }
 }
 
+/** Why Windows may be withholding the blur behind the window. */
+export interface DesktopEffects {
+  transparencyEnabled: boolean;
+  remoteSession: boolean;
+  batterySaver: boolean;
+  compositionEnabled: boolean;
+}
+
+export function getDesktopEffects(): Promise<DesktopEffects> {
+  return invokeTyped<DesktopEffects>("desktop_effects_state");
+}
+
 /** The device-wide backdrop choice, resolved against what is actually on disk. */
 export function getAppearanceBackground(): Promise<AppearanceBackground> {
   return invokeTyped<AppearanceBackground>("get_appearance_background");

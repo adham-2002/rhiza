@@ -12,11 +12,13 @@ export interface GlassControlsProps {
   backdrop: "acrylic" | "mica" | "blur" | "none";
   /** Which backdrop is painted: the app's own picture, or the Windows material. */
   source?: "image" | "desktop";
+  /** One line explaining why Windows is not showing anything behind the window. */
+  withheldReason?: string | null;
   onChange?: (settings: GlassSettings) => void;
 }
 
 /** Two plain sliders over the OS backdrop: how much tint, and how much extra frost. */
-export function GlassControls({ backdrop, source = "desktop", onChange }: GlassControlsProps) {
+export function GlassControls({ backdrop, source = "desktop", onChange, withheldReason }: GlassControlsProps) {
   const [settings, setSettings] = useState<GlassSettings>(() => loadGlass());
 
   useEffect(() => {
@@ -38,6 +40,11 @@ export function GlassControls({ backdrop, source = "desktop", onChange }: GlassC
             ? "This window cannot take an OS backdrop here, so the Clear theme paints its own translucent tint."
             : `Windows draws the blurred backdrop behind the window (${backdrop}). These sliders change how much tint and extra frost the app lays on top of it.`}
       </p>
+      {withheldReason ? (
+        <p className="sg-text-muted text-xs" data-testid="glass-withheld">
+          {withheldReason}
+        </p>
+      ) : null}
       <label className="block">
         <span className="sg-text-strong flex items-center justify-between text-xs font-medium">
           Tint

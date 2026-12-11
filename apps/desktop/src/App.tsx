@@ -70,6 +70,8 @@ import {
   fetchAllCheckouts,
   fetchItem,
   getAppearanceBackground,
+  getDesktopEffects,
+  type DesktopEffects,
   getBackgroundImage,
   getCheckoutDetail,
   getDashboardSnapshot,
@@ -754,6 +756,32 @@ function AppContent({
 
   const backdropSource: BackgroundSource = appearance.source;
   const wantsPaintedBackdrop = theme.flags.backdrop === "acrylic";
+  const appliedMaterialRef = useRef<string | null>(null);
+
+  // Windows can withhold the blur entirely (transparency effects off, a remote session, battery
+  // saver). The app can detect which applies and say so, instead of leaving a black slab that
+  // looks like a bug in Rhiza.
+  const [effects, setEffects] = useState<DesktopEffects | null>(null);
+  useEffect(() => {
+    getDesktopEffects()
+      .then(setEffects)
+      .catch(() => {
+        /* Older Windows builds may not answer; the note simply does not appear. */
+      });
+  }, []);
+  const withheldReason =
+    backdropSource === "desktop" && backdrop === "none"
+      ? !effects
+        ? "Windows is drawing this window solid, so nothing behind it can show through."
+        : !effects.transparencyEnabled
+          ? "Windows transparency effects are off, so Windows paints this window solid. Turn on Settings, Personalisation, Colours, Transparency effects, then reopen Rhiza."
+          : effects.remoteSession
+            ? "This looks like a remote desktop session, where Windows usually drops the blur behind windows."
+            : effects.batterySaver
+              ? "Battery saver is on, which switches the blur off. Plug in or turn battery saver off to see through the window."
+              : "Windows refused the blur for this window, so the theme paints its own surface."
+      : null;
+
 
   useEffect(() => {
     applyTheme(theme);
@@ -771,8 +799,17 @@ function AppContent({
     const wantsAcrylic = theme.flags.backdrop === "acrylic" && backdropSource === "desktop";
     setWindowBackdrop(wantsAcrylic ? "acrylic" : "none")
       .then((applied) => {
-        const resolved =
+        let resolved: "acrylic" | "mica" | "blur" | "none" =
           applied === "acrylic" || applied === "mica" || applied === "blur" ? applied : "none";
+        // A second request can be refused while the material from the first is still in place.
+        // Keeping the earlier answer stops the UI painting its own opaque sheet over a window that
+        // is already transparent.
+        if (resolved === "none" && wantsAcrylic && appliedMaterialRef.current !== null) {
+          resolved = appliedMaterialRef.current as "acrylic" | "mica" | "blur";
+        }
+        if (resolved !== "none") {
+          appliedMaterialRef.current = resolved;
+        }
         setBackdrop(resolved);
         // The theme asks for glass whether or not Windows granted it. Record what the window
         // actually got, so the stylesheet can paint opaque surfaces when there is nothing to see
@@ -1938,7 +1975,11 @@ function AppContent({
                       <h4 className="sg-text-strong mb-2 flex items-center gap-2 text-xs font-semibold">
                         Glass controls
                       </h4>
-                      <GlassControls backdrop={backdrop} source={backdropSource} />
+                      <GlassControls
+                        backdrop={backdrop}
+                        source={backdropSource}
+                        withheldReason={withheldReason}
+                      />
                     </div>
                   </div>
                 </section>
