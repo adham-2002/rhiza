@@ -1294,8 +1294,13 @@ export const THEMES: ThemeDefinition[] = [
   },
 ];
 
-/** The dark design a fresh install opens on: the first dark card grid in the registry. */
+/**
+ * The design a fresh install opens on: Clear, so the window shows the desktop from first launch and
+ * the background controls are live out of the box. Falls back to the first dark card grid, then to
+ * the first registered theme, so the app still opens if Clear is ever removed.
+ */
 const DEFAULT_THEME: ThemeDefinition =
+  THEMES.find((theme) => theme.id === "21-clear") ??
   THEMES.find((theme) => theme.mode === "dark" && theme.flags.defaultView === "grid") ??
   (THEMES[0] as ThemeDefinition);
 
