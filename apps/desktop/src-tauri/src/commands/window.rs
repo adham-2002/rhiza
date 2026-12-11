@@ -303,7 +303,7 @@ fn apply_system_backdrop(window: &WebviewWindow) -> bool {
     let Ok(handle) = window.hwnd() else {
         return false;
     };
-    let hwnd = handle.0 as *mut core::ffi::c_void;
+    let hwnd = handle.0;
     let dark: i32 = 1;
     unsafe {
         DwmSetWindowAttribute(
