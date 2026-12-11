@@ -2580,7 +2580,7 @@ pub(crate) fn store_protected_token(account_id: &str, token: &str) -> Result<(),
             .to_string();
         return Err(IpcError::new(
             IpcErrorCode::Internal,
-            &format!(
+            format!(
                 "Failed to encrypt provider token with Windows DPAPI (helper exit {:?}, {} bytes on stdout, {reason}).",
                 output.status.code(),
                 output.stdout.len()

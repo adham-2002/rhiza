@@ -3534,7 +3534,7 @@ dependencies = [
 
 [[package]]
 name = "spidergit-application"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3550,7 +3550,7 @@ dependencies = [
 
 [[package]]
 name = "spidergit-desktop"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "raw-window-handle",
@@ -3568,7 +3568,7 @@ dependencies = [
 
 [[package]]
 name = "spidergit-domain"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3577,7 +3577,7 @@ dependencies = [
 
 [[package]]
 name = "spidergit-git"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde_json",
  "spidergit-domain",
@@ -3587,7 +3587,7 @@ dependencies = [
 
 [[package]]
 name = "spidergit-mcp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rmcp",
  "schemars 1.2.3",
@@ -3600,7 +3600,7 @@ dependencies = [
 
 [[package]]
 name = "spidergit-providers"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "reqwest 0.12.28",
  "serde",
@@ -3612,7 +3612,7 @@ dependencies = [
 
 [[package]]
 name = "spidergit-storage"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rusqlite",
  "serde",
