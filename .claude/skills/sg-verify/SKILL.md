@@ -1,6 +1,6 @@
 ---
 name: sg-verify
-description: Audit a SpiderGit implementation against its acceptance checks.
+description: Audit a Rhiza implementation against its acceptance checks.
 argument-hint: "[module ID]"
 disable-model-invocation: true
 ---

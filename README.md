@@ -1,4 +1,4 @@
-# SpiderGit · Claude Code planning kit
+# Rhiza · Claude Code planning kit
 
 Find a project once, see every copy and remote, and understand what needs attention before changing anything. The first working build is a local dashboard. GitHub and GitLab add inventory to that same view.
 
@@ -18,14 +18,14 @@ If commands are unavailable, open the corresponding SKILL.md and follow the work
 | Question                    | Proposed default                                                           | Why                                                                                                               |
 | --------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | What is a project?          | A product or initiative with zero or more repositories and folders         | One CRM can have separate web, API and Flutter codebases.                                                         |
-| What is local?              | Catalog, notes, views, history cache and audit records stay on this device | Local search works offline. No SpiderGit account or hosted backend.                                               |
+| What is local?              | Catalog, notes, views, history cache and audit records stay on this device | Local search works offline. No Rhiza account or hosted backend.                                               |
 | Which providers?            | GitHub.com, GitLab.com and HTTPS self-managed GitLab in v1                 | Multiple accounts supported. Other Git URLs remain visible without provider inventory.                            |
 | What changes automatically? | Cached display, focused local refresh and configured account inventory     | No automatic pull, push, folder moves, remote changes or agent writes.                                            |
 | What ships first?           | Windows desktop with English UI and mixed-direction path support           | Keep platform-specific process and credential handling isolated. Full Arabic UI and other OS packages can follow. |
 
 ## Reference review
 
-The original SpiderGit notes supplied the 27-project benchmark, desktop stack, Git operations, standalone MCP and release expectations. These decisions resolve conflicting recommendations in the notes.
+The original Rhiza notes supplied the 27-project benchmark, desktop stack, Git operations, standalone MCP and release expectations. These decisions resolve conflicting recommendations in the notes.
 
 - A generic command accepting arbitrary arguments bypasses operation policy. Start with the typed runner. The native layer owns filesystem traversal and process execution. Pure TS handles parsing, grouping and matching decisions.
 - HEAD and index timestamps cannot establish worktree freshness. Cache for display, rescan for truth. Show unknown when tracking or provider data is missing.

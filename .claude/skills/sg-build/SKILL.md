@@ -1,6 +1,6 @@
 ---
 name: sg-build
-description: Implement one approved SpiderGit checklist task with focused tests.
+description: Implement one approved Rhiza checklist task with focused tests.
 argument-hint: "[task ID]"
 disable-model-invocation: true
 ---

@@ -1,4 +1,4 @@
-# SpiderGit implementation board
+# Rhiza implementation board
 
 Use this file to choose one ready item. Open its linked plan and the referenced design notes. The numbers are stable identifiers. Dependencies determine the execution order. All boxes start open.
 
@@ -33,7 +33,7 @@ marked ⚠ because their execution layer was never written) are all closed by pl
 | ☑ | [20 · Desktop UI/UX redesign](20-ui-ux-redesign.md) | [06](06-dashboard.md) · [19](19-release.md) | Polished Windows-native dark dashboard (Tailwind, lucide icons, native folder picker, full nav views). Workspaces/Collections and Code Search views not built (see evidence). |
 | ☑ | [21 · Operation scheduler wiring](21-async-scheduler.md) | [06](06-dashboard.md) · [12](12-actions.md) | Every mutation and batch fetch/refresh is scheduler-bounded, lock-released during Git subprocess calls, and really cancellable. |
 | ☑ | [22 · Provider HTTP transport, credentials, MCP isolation](22-provider-http-credentials.md) | [08](08-providers.md) · [06](06-dashboard.md) · [17](17-mcp.md) | Provider connect uses the real HTTPS adapters (no `curl.exe`), tokens are readable back, and the MCP binary is verifiably provider-free. |
-| ☑ | [23 · Repository and evidence hygiene](23-repo-evidence-hygiene.md) | None | `SpiderGit.rar` untracked, a large repository's status no longer hard-fails as "corrupt," and plans 09/10/13/14/15/16/18 have real, honest evidence (five corrected from ☑ to ⚠ above). |
+| ☑ | [23 · Repository and evidence hygiene](23-repo-evidence-hygiene.md) | None | `Rhiza.rar` untracked, a large repository's status no longer hard-fails as "corrupt," and plans 09/10/13/14/15/16/18 have real, honest evidence (five corrected from ☑ to ⚠ above). |
 | ☑ | [24 · TanStack Query adoption and a real weekly report](24-frontend-architecture.md) | [06](06-dashboard.md) · [18](18-insights.md) | `App.tsx` actually uses its TanStack Query dependency for the dashboard snapshot; plan 18.2's weekly report is now reachable via a real **Export report** button backed by real commit history. |
 | ☑ | [25 · Review-gated commit and secret-scanned push](25-commit-review-gate.md) | [12](12-actions.md) · [14](14-writes.md) | `ReviewStore` is genuinely called; partial-stage and unrelated-staged content are rejected before anything is staged; push scans every outgoing commit's own patch for secrets. |
 | ☑ | [26 · Real clone execution](26-clone-execution.md) | [11](11-matching.md) · [12](12-actions.md) · [13](13-clone.md) | The app can actually clone a repository: staged, scheduler-bounded, verified, no-replace promoted, and registered only after promotion. |
@@ -63,7 +63,7 @@ Gates were re-run for every plan: `cargo fmt --all -- --check`, `cargo clippy --
 
 Two things are deliberately not done, and neither is a blocker: publish has never been exercised against a real provider (no provider account on this machine; Adham's own decision for this pass), and the items named in each ⚠ row above.
 
-Sub-project E's four surfaces were exercised live on 2026-12-10 against a disposable fixture workspace (separate `LOCALAPPDATA`, separate `CARGO_TARGET_DIR`, local bare remote, everything under `Downloads\SpiderGit-FX`): search, clone and batch pass end to end; publish stops at the provider gate, which renders before any field of the form.
+Sub-project E's four surfaces were exercised live on 2026-12-10 against a disposable fixture workspace (separate `LOCALAPPDATA`, separate `CARGO_TARGET_DIR`, local bare remote, everything under `Downloads\Rhiza-FX`): search, clone and batch pass end to end; publish stops at the provider gate, which renders before any field of the form.
 
 ## Open, waiting on a ruling
 

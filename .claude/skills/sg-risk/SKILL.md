@@ -1,6 +1,6 @@
 ---
 name: sg-risk
-description: Review a SpiderGit operation for unintended side effects and unsafe recovery.
+description: Review a Rhiza operation for unintended side effects and unsafe recovery.
 argument-hint: "[module ID]"
 disable-model-invocation: true
 ---

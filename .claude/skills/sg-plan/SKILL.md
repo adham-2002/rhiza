@@ -1,6 +1,6 @@
 ---
 name: sg-plan
-description: Prepare a read-only implementation plan for one SpiderGit module.
+description: Prepare a read-only implementation plan for one Rhiza module.
 argument-hint: "[module ID]"
 disable-model-invocation: true
 ---

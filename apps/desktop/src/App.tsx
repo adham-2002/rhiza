@@ -11,7 +11,6 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
-  Bug,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -182,6 +181,46 @@ const EMPTY_SNAPSHOT: DashboardSnapshot = {
   needsAttentionCount: 0,
   plainFoldersCount: 0,
 };
+
+/** The Rhiza mark, taken verbatim from the supplied 32px SVG (three roots below 32px). */
+function RhizaMark({ size = 16 }: { readonly size?: number }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 512 512"
+      width={size}
+      height={size}
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect x="232" y="120" width="48" height="150" rx="24" fill="#E9EDF2" />
+      <path
+        d="M256 250 L168 392"
+        stroke="#E9EDF2"
+        strokeWidth="44"
+        strokeLinecap="round"
+        fill="none"
+      />
+      <path
+        d="M256 250 L256 404"
+        stroke="#E9EDF2"
+        strokeWidth="44"
+        strokeLinecap="round"
+        fill="none"
+      />
+      <path
+        d="M256 250 L344 392"
+        stroke="#E9EDF2"
+        strokeWidth="44"
+        strokeLinecap="round"
+        fill="none"
+      />
+      <circle cx="168" cy="392" r="30" fill="#B6E05B" />
+      <circle cx="256" cy="404" r="30" fill="#B6E05B" />
+      <circle cx="344" cy="392" r="30" fill="#B6E05B" />
+    </svg>
+  );
+}
 
 function parentGroupName(displayPath: string): string {
   const parts = displayPath.replace(/\\/g, "/").split("/").filter(Boolean);
@@ -1222,10 +1261,10 @@ function AppContent({
         {/* Top Application Header Bar */}
         <header className="sg-chrome sg-shell sg-border relative z-20 flex h-12 shrink-0 items-center justify-between border-b px-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--sg-accent)]/15 text-[var(--sg-accent)] ring-1 ring-[var(--sg-accent)]/30">
-              <Bug className="h-4 w-4" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#0B0D10] ring-1 ring-[var(--sg-line,rgba(35,42,51,1))]">
+              <RhizaMark size={18} />
             </div>
-            <h1 className="sg-text-strong text-sm font-semibold tracking-tight">SpiderGit</h1>
+            <h1 className="sg-text-strong text-sm font-bold tracking-[-0.02em]">rhiza</h1>
             <span className="font-mono-tabular sg-text-muted text-xs">
               Version <span>{appVersion}</span>
             </span>
@@ -1745,8 +1784,8 @@ function AppContent({
                   </div>
                   <p className="sg-text-muted text-[11px]">
                     {provKind === "github"
-                      ? "Use a fine-grained token with read-only Contents access. SpiderGit reads your repository list and clones with it; it never pushes. Anything wider than read-only Contents is more access than the app needs."
-                      : "Use a token with read_api and read_repository scope. SpiderGit reads your project list and clones with it; it never pushes."}
+                      ? "Use a fine-grained token with read-only Contents access. Rhiza reads your repository list and clones with it; it never pushes. Anything wider than read-only Contents is more access than the app needs."
+                      : "Use a token with read_api and read_repository scope. Rhiza reads your project list and clones with it; it never pushes."}
                   </p>
                   <p className="sg-text-faint text-[11px]">
                     Verified live against{" "}
@@ -1802,7 +1841,7 @@ function AppContent({
                       Standalone{" "}
                       <code className="font-mono-tabular sg-text">spidergit-mcp.exe</code> (official{" "}
                       <code className="font-mono-tabular sg-text">rmcp</code> stdio) — works while
-                      SpiderGit desktop is closed, zero Node.js required.
+                      Rhiza desktop is closed, zero Node.js required.
                     </p>
                   </div>
                   <button
