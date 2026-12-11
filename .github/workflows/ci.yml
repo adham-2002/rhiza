@@ -78,7 +78,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build the frontend
-        run: pnpm build
+        run: pnpm --filter @rhiza/desktop build
 
       - name: Build the desktop binary
         run: cargo build -p spidergit-desktop
