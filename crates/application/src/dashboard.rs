@@ -2569,9 +2569,22 @@ pub(crate) fn store_protected_token(account_id: &str, token: &str) -> Result<(),
         )
     })?;
     if !output.status.success() || output.stdout.is_empty() {
+        // Carry the helper's own exit code and first stderr line: without them a failure here is
+        // indistinguishable from a missing profile, a blocked helper or an empty write.
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let reason = stderr
+            .trim()
+            .lines()
+            .next()
+            .unwrap_or("no stderr")
+            .to_string();
         return Err(IpcError::new(
             IpcErrorCode::Internal,
-            "Failed to encrypt provider token with Windows DPAPI.",
+            &format!(
+                "Failed to encrypt provider token with Windows DPAPI (helper exit {:?}, {} bytes on stdout, {reason}).",
+                output.status.code(),
+                output.stdout.len()
+            ),
             true,
         ));
     }
