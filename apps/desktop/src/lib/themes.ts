@@ -1244,20 +1244,20 @@ export const THEMES: ThemeDefinition[] = [
     tokens: {
       canvas: "rgba(11, 13, 16, 0.0)",
       tint: "#0B0D10",
-      chrome: "rgba(11, 13, 16, 0.62)",
-      card: "rgba(20, 23, 28, 0.5)",
-      table: "rgba(20, 23, 28, 0.45)",
-      input: "rgba(20, 23, 28, 0.62)",
-      group: "rgba(20, 23, 28, 0.35)",
-      hover: "rgba(35, 42, 51, 0.6)",
-      navActive: "rgba(35, 42, 51, 0.72)",
+      chrome: "rgba(11, 13, 16, 0.42)",
+      card: "rgba(20, 23, 28, 0.46)",
+      table: "rgba(20, 23, 28, 0.4)",
+      input: "rgba(20, 23, 28, 0.52)",
+      group: "rgba(20, 23, 28, 0.34)",
+      hover: "rgba(35, 42, 51, 0.5)",
+      navActive: "rgba(35, 42, 51, 0.5)",
       selected: "rgba(182, 224, 91, 0.18)",
-      border: "rgba(35, 42, 51, 0.9)",
+      border: "rgba(35, 42, 51, 0.78)",
       borderStrong: "rgba(35, 42, 51, 1)",
-      text: "#E9EDF2",
+      text: "#EDF1F7",
       textStrong: "#ffffff",
-      textMuted: "#B9C0CC",
-      textFaint: "#A8B0BD",
+      textMuted: "#D2D9E3",
+      textFaint: "#BCC4D0",
       accent: "#B6E05B",
       accentHover: "#C9EC7C",
       accentInk: "#10160A",
@@ -1294,8 +1294,13 @@ export const THEMES: ThemeDefinition[] = [
   },
 ];
 
-/** The dark design a fresh install opens on: the first dark card grid in the registry. */
+/**
+ * The design a fresh install opens on: Clear, so the window shows the desktop from first launch and
+ * the background controls are live out of the box. Falls back to the first dark card grid, then to
+ * the first registered theme, so the app still opens if Clear is ever removed.
+ */
 const DEFAULT_THEME: ThemeDefinition =
+  THEMES.find((theme) => theme.id === "21-clear") ??
   THEMES.find((theme) => theme.mode === "dark" && theme.flags.defaultView === "grid") ??
   (THEMES[0] as ThemeDefinition);
 

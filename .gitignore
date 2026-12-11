@@ -16,3 +16,16 @@ Thumbs.db
 *.rar
 *.zip
 *.7z
+pnpm-debug.log*
+*.tsbuildinfo
+.vite/
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+
+# local CDP scratch scripts (never committed)
+apps/desktop/cdp*.js
+apps/desktop/cdp*.cjs
+apps/desktop/_run.js
+apps/desktop/_step*.js

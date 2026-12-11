@@ -35,6 +35,16 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // A transparent window still shows a flat sheet when the webview keeps its own opaque
+            // background, which is what the Clear theme looked like on Windows 10: the material was
+            // composited behind the window and the webview painted over it. Clearing the webview's
+            // background is what lets what is behind the window be seen.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+            }
+            Ok(())
+        })
         .manage(scheduler)
         .manage(review_store)
         .manage(inventory)
@@ -84,6 +94,7 @@ pub fn run() {
             commands::dashboard::get_launcher_settings,
             commands::dashboard::save_launcher_settings,
             commands::window::set_window_backdrop,
+            commands::window::desktop_effects_state,
             commands::window::set_window_caption
         ])
         .run(tauri::generate_context!())

@@ -70,6 +70,8 @@ import {
   fetchAllCheckouts,
   fetchItem,
   getAppearanceBackground,
+  getDesktopEffects,
+  type DesktopEffects,
   getBackgroundImage,
   getCheckoutDetail,
   getDashboardSnapshot,
@@ -698,7 +700,7 @@ function AppContent({
   } = useDashboardStore();
 
   const theme = getTheme(themeId);
-  const [backdrop, setBackdrop] = useState<"acrylic" | "mica" | "none">("none");
+  const [backdrop, setBackdrop] = useState<"acrylic" | "mica" | "blur" | "none">("none");
   // What the transparent window paints behind itself: a picture the app owns (image mode), or the
   // Windows acrylic material (desktop mode). The backend resolves a moved or deleted picture into
   // a note plus the shipped default, so this state never has to guess.
@@ -754,6 +756,32 @@ function AppContent({
 
   const backdropSource: BackgroundSource = appearance.source;
   const wantsPaintedBackdrop = theme.flags.backdrop === "acrylic";
+  const appliedMaterialRef = useRef<string | null>(null);
+
+  // Windows can withhold the blur entirely (transparency effects off, a remote session, battery
+  // saver). The app can detect which applies and say so, instead of leaving a black slab that
+  // looks like a bug in Rhiza.
+  const [effects, setEffects] = useState<DesktopEffects | null>(null);
+  useEffect(() => {
+    getDesktopEffects()
+      .then(setEffects)
+      .catch(() => {
+        /* Older Windows builds may not answer; the note simply does not appear. */
+      });
+  }, []);
+  const withheldReason =
+    backdropSource === "desktop" && backdrop === "none"
+      ? !effects
+        ? "Windows is drawing this window solid, so nothing behind it can show through."
+        : !effects.transparencyEnabled
+          ? "Windows transparency effects are off, so Windows paints this window solid. Turn on Settings, Personalisation, Colours, Transparency effects, then reopen Rhiza."
+          : effects.remoteSession
+            ? "This looks like a remote desktop session, where Windows usually drops the blur behind windows."
+            : effects.batterySaver
+              ? "Battery saver is on, which switches the blur off. Plug in or turn battery saver off to see through the window."
+              : "Windows refused the blur for this window, so the theme paints its own surface."
+      : null;
+
 
   useEffect(() => {
     applyTheme(theme);
@@ -771,10 +799,26 @@ function AppContent({
     const wantsAcrylic = theme.flags.backdrop === "acrylic" && backdropSource === "desktop";
     setWindowBackdrop(wantsAcrylic ? "acrylic" : "none")
       .then((applied) => {
-        setBackdrop(applied === "acrylic" || applied === "mica" ? applied : "none");
+        let resolved: "acrylic" | "mica" | "blur" | "none" =
+          applied === "acrylic" || applied === "mica" || applied === "blur" ? applied : "none";
+        // A second request can be refused while the material from the first is still in place.
+        // Keeping the earlier answer stops the UI painting its own opaque sheet over a window that
+        // is already transparent.
+        if (resolved === "none" && wantsAcrylic && appliedMaterialRef.current !== null) {
+          resolved = appliedMaterialRef.current as "acrylic" | "mica" | "blur";
+        }
+        if (resolved !== "none") {
+          appliedMaterialRef.current = resolved;
+        }
+        setBackdrop(resolved);
+        // The theme asks for glass whether or not Windows granted it. Record what the window
+        // actually got, so the stylesheet can paint opaque surfaces when there is nothing to see
+        // through instead of leaving translucent panels over the window's white.
+        document.documentElement.setAttribute("data-backdrop-applied", resolved);
       })
       .catch(() => {
         setBackdrop("none");
+        document.documentElement.setAttribute("data-backdrop-applied", "none");
       });
   }, [theme, backdropSource]);
 
@@ -1261,7 +1305,7 @@ function AppContent({
         {/* Top Application Header Bar */}
         <header className="sg-chrome sg-shell sg-border relative z-20 flex h-12 shrink-0 items-center justify-between border-b px-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#0B0D10] ring-1 ring-[var(--sg-line,rgba(35,42,51,1))]">
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--sg-tint)] ring-1 ring-[var(--sg-border)]">
               <RhizaMark size={18} />
             </div>
             <h1 className="sg-text-strong text-sm font-bold tracking-[-0.02em]">rhiza</h1>
@@ -1795,7 +1839,7 @@ function AppContent({
                   <div className="flex justify-end">
                     <button
                       type="submit"
-                      disabled={busyAction !== null}
+                      disabled={busyAction !== null || !wantsPaintedBackdrop}
                       className="inline-flex cursor-pointer items-center gap-1.5 rounded-md sg-btn-primary px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60"
                     >
                       <ShieldCheck className="h-3.5 w-3.5" />
@@ -1886,6 +1930,12 @@ function AppContent({
                     <h4 className="sg-text-strong mb-2 flex items-center gap-2 text-xs font-semibold">
                       Background
                     </h4>
+                    {!wantsPaintedBackdrop && (
+                      <p className="sg-text-muted mb-2 text-xs">
+                        This theme paints its own surface, so there is nothing behind the window to
+                        show. Choose Clear to use the background and glass controls.
+                      </p>
+                    )}
                     <BackgroundControls
                       state={appearance}
                       imageUrl={
@@ -1893,7 +1943,7 @@ function AppContent({
                           ? backgroundImageUrl
                           : DEFAULT_BACKGROUND_IMAGE
                       }
-                      disabled={busyAction !== null}
+                      disabled={busyAction !== null || !wantsPaintedBackdrop}
                       onSelectSource={(source) => {
                         void runMutation(
                           "Saving background\u2026",
@@ -1925,7 +1975,11 @@ function AppContent({
                       <h4 className="sg-text-strong mb-2 flex items-center gap-2 text-xs font-semibold">
                         Glass controls
                       </h4>
-                      <GlassControls backdrop={backdrop} source={backdropSource} />
+                      <GlassControls
+                        backdrop={backdrop}
+                        source={backdropSource}
+                        withheldReason={withheldReason}
+                      />
                     </div>
                   </div>
                 </section>
@@ -1961,7 +2015,7 @@ function AppContent({
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              disabled={busyAction !== null}
+                              disabled={busyAction !== null || !wantsPaintedBackdrop}
                               onClick={() => {
                                 void runMutation("Scanning…", () => trustRootAndScan(root.id)).then(
                                   () => setActiveNav("all"),
@@ -1974,7 +2028,7 @@ function AppContent({
                             </button>
                             <button
                               type="button"
-                              disabled={busyAction !== null}
+                              disabled={busyAction !== null || !wantsPaintedBackdrop}
                               onClick={() => {
                                 void runMutation("Detaching…", () => detachRoot(root.id));
                               }}
@@ -2016,7 +2070,7 @@ function AppContent({
                     </span>
                     <button
                       type="button"
-                      disabled={busyAction !== null}
+                      disabled={busyAction !== null || !wantsPaintedBackdrop}
                       onClick={() => {
                         void runMutation(
                           "Scanning all…",
@@ -2159,7 +2213,7 @@ function AppContent({
                   <div className="ml-auto flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={busyAction !== null}
+                      disabled={busyAction !== null || !wantsPaintedBackdrop}
                       onClick={() => {
                         void runMutation("Refreshing…", refreshAllCheckouts, "Status refreshed.");
                       }}
@@ -2171,7 +2225,7 @@ function AppContent({
 
                     <button
                       type="button"
-                      disabled={busyAction !== null}
+                      disabled={busyAction !== null || !wantsPaintedBackdrop}
                       onClick={() => {
                         void runMutation("Syncing all…", fetchAllCheckouts, "Fetched all remotes.");
                       }}
@@ -2199,7 +2253,7 @@ function AppContent({
 
                     <button
                       type="button"
-                      disabled={busyAction !== null}
+                      disabled={busyAction !== null || !wantsPaintedBackdrop}
                       title={
                         busyAction !== null
                           ? `Cloning waits until “${busyAction}” finishes`
@@ -3324,7 +3378,7 @@ function AppContent({
                   <>
                     <button
                       type="button"
-                      disabled={busyAction !== null}
+                      disabled={busyAction !== null || !wantsPaintedBackdrop}
                       onClick={() => {
                         void runMutation(
                           "Pulling…",
@@ -3339,7 +3393,7 @@ function AppContent({
                     </button>
                     <button
                       type="button"
-                      disabled={busyAction !== null}
+                      disabled={busyAction !== null || !wantsPaintedBackdrop}
                       onClick={() => {
                         void runMutation(
                           "Preparing review…",
@@ -3358,7 +3412,7 @@ function AppContent({
                   (selectedRow.kind === "checkout" && !selectedRow.remoteWebUrl)) && (
                   <button
                     type="button"
-                    disabled={busyAction !== null}
+                    disabled={busyAction !== null || !wantsPaintedBackdrop}
                     onClick={() => setPublishModalOpen(true)}
                     className="inline-flex cursor-pointer items-center gap-1 rounded bg-[var(--sg-accent)]/20 px-2 py-1 text-xs font-medium text-[var(--sg-accent)] ring-1 ring-[var(--sg-accent)]/40 hover:bg-[var(--sg-accent)]/30"
                   >

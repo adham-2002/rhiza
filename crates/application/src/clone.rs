@@ -352,17 +352,53 @@ mod tests {
                 .contains("staging")),
             "no staging directory should remain after a successful clone"
         );
+        // The runner reports its temp directory through an 8.3 short name while the inventory
+        // stores the long form, so compare canonical paths rather than the raw strings.
+        let expected =
+            std::fs::canonicalize(&final_path).expect("canonicalize the cloned checkout");
+        // Report what each side actually was when this fails on a machine whose temp directory is
+        // reached through an 8.3 short name, so the next reader is not left guessing which half
+        // of the comparison went wrong.
+        let mut registered = false;
+        let mut rows_seen: Vec<String> = Vec::new();
+        for row in &snapshot.rows {
+            let canonical = std::fs::canonicalize(&row.display_path);
+            rows_seen.push(format!(
+                "{} (canonical: {})",
+                row.display_path,
+                canonical
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().to_string())
+                    .unwrap_or_else(|err| format!("<{err}>"))
+            ));
+            if canonical.map(|path| path == expected).unwrap_or(false) {
+                registered = true;
+            }
+        }
         assert!(
-            snapshot
-                .rows
-                .iter()
-                .any(|r| r.display_path == final_path.to_string_lossy()),
-            "cloned checkout must be registered and appear in the snapshot"
+            registered,
+            "cloned checkout must be registered and appear in the snapshot (expected {}, dest root listing {:?}, rows: {:?})",
+            expected.to_string_lossy(),
+            std::fs::read_dir(&dest_root)
+                .map(|entries| entries
+                    .filter_map(|entry| entry.ok())
+                    .map(|entry| entry.file_name().to_string_lossy().to_string())
+                    .collect::<Vec<_>>())
+                .unwrap_or_default(),
+            rows_seen
         );
+        // The runner reports its temp directory through an 8.3 short name while the inventory
+        // stores the long form, so this lookup compares canonical paths for the same reason the
+        // registration check above does. Comparing the raw strings passes on this machine and
+        // fails on the runner.
         let cloned_row = snapshot
             .rows
             .iter()
-            .find(|r| r.display_path == final_path.to_string_lossy())
+            .find(|row| {
+                std::fs::canonicalize(&row.display_path)
+                    .map(|path| path == expected)
+                    .unwrap_or(false)
+            })
             .expect("cloned row present");
         assert_eq!(cloned_row.trust, TrustState::Trusted);
 
@@ -569,24 +605,23 @@ pub fn build_clone_preview(
         let duplicate = seen.contains(&lowered);
         seen.push(lowered);
 
-        let (state, action, detail, suggestion) = if let Some(problem) =
-            folder_name_problem(&candidate.folder_name)
-        {
-            (
-                CloneRowState::InvalidName,
-                CloneRowAction::Skip,
-                problem,
-                None,
-            )
-        } else if duplicate {
-            (
-                CloneRowState::DuplicateInBatch,
-                CloneRowAction::Skip,
-                "Another selected repository would use the same folder name.".to_string(),
-                Some(free_folder_name(root_path, &candidate.folder_name)),
-            )
-        } else if destination.exists() {
-            match origin_url(&destination) {
+        let (state, action, detail, suggestion) =
+            if let Some(problem) = folder_name_problem(&candidate.folder_name) {
+                (
+                    CloneRowState::InvalidName,
+                    CloneRowAction::Skip,
+                    problem,
+                    None,
+                )
+            } else if duplicate {
+                (
+                    CloneRowState::DuplicateInBatch,
+                    CloneRowAction::Skip,
+                    "Another selected repository would use the same folder name.".to_string(),
+                    Some(free_folder_name(root_path, &candidate.folder_name)),
+                )
+            } else if destination.exists() {
+                match origin_url(&destination) {
                 Some(url) if same_remote(&url, &candidate.source_url) => (
                     CloneRowState::AlreadyPresent,
                     CloneRowAction::Skip,
@@ -607,14 +642,14 @@ pub fn build_clone_preview(
                     Some(free_folder_name(root_path, &candidate.folder_name)),
                 ),
             }
-        } else {
-            (
-                CloneRowState::New,
-                CloneRowAction::Clone,
-                "New folder; this will clone here.".to_string(),
-                None,
-            )
-        };
+            } else {
+                (
+                    CloneRowState::New,
+                    CloneRowAction::Clone,
+                    "New folder; this will clone here.".to_string(),
+                    None,
+                )
+            };
 
         rows.push(ClonePreviewRow {
             external_id: candidate.external_id.clone(),

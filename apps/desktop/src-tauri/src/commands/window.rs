@@ -1,21 +1,61 @@
 use tauri::WebviewWindow;
 
+/// The material Windows accepted last time. Re-applying an accent that is already in place can be
+/// refused, and reporting "none" for that would make the UI paint its own opaque sheet over a
+/// window that is already transparent, which is how a working backdrop turned black when the theme
+/// or the background choice changed a second time.
+static LAST_MATERIAL: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
 /// Ask Windows for a blurred backdrop behind the window. Windows 11 gives acrylic; where that is
 /// unavailable we try mica, and where neither is available we say "none" so the UI can tell the
 /// truth instead of showing a control that does nothing.
 #[tauri::command]
 pub fn set_window_backdrop(window: WebviewWindow, material: String) -> String {
+    let mut last = LAST_MATERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if material != "acrylic" {
         let _ = window_vibrancy::clear_acrylic(&window);
         let _ = window_vibrancy::clear_mica(&window);
+        *last = None;
         return "none".to_string();
     }
 
-    if window_vibrancy::apply_acrylic(&window, Some((18, 18, 18, 40))).is_ok() {
+    // Windows 10 renders ACCENT_ENABLE_ACRYLICBLURBEHIND as a flat sheet rather than a see-through
+    // blur, which is what a maximised Clear window looked like on this machine. Try the older
+    // blur-behind accent first: it is the one that actually lets the desktop through there.
+    // Windows 11 has its own backdrop route; the Windows 10 accent below is accepted there and
+    // composites nothing, which is why a Windows 11 window stayed black.
+    if windows_build_number() >= 22000 && apply_system_backdrop(&window) {
+        *last = Some("acrylic");
         return "acrylic".to_string();
     }
+
+    if window_vibrancy::apply_blur(&window, Some((0, 0, 0, 0))).is_ok() {
+        *last = Some("blur");
+        return "blur".to_string();
+    }
+
+    // A release build reaches this command before Windows has finished compositing the window,
+    // and the material is refused for a window that is not ready yet. Retry briefly instead of
+    // reporting "none" and falling back to an opaque surface for the rest of the session.
+    for attempt in 0..8 {
+        if window_vibrancy::apply_acrylic(&window, Some((0, 0, 0, 0))).is_ok() {
+            *last = Some("acrylic");
+            return "acrylic".to_string();
+        }
+        if attempt < 7 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
     if window_vibrancy::apply_mica(&window, Some(true)).is_ok() {
+        *last = Some("mica");
         return "mica".to_string();
+    }
+    // Nothing new was accepted. If a material is already in place, say so instead of reporting
+    // "none": the window is still transparent and the UI must not paint over it.
+    if let Some(previous) = *last {
+        return previous.to_string();
     }
     "none".to_string()
 }
@@ -138,4 +178,158 @@ mod tests {
         assert_eq!(parse_hex(""), None);
         assert_eq!(parse_hex("FFFFFF"), None);
     }
+}
+
+/// Why Windows may be drawing this window opaque. The blur the Clear theme relies on is withheld
+/// in a few states, and the UI can only say something useful if it knows which one applies.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopEffects {
+    transparency_enabled: bool,
+    remote_session: bool,
+    battery_saver: bool,
+    composition_enabled: bool,
+}
+
+#[tauri::command]
+pub fn desktop_effects_state() -> DesktopEffects {
+    DesktopEffects {
+        transparency_enabled: transparency_enabled(),
+        remote_session: remote_session(),
+        battery_saver: battery_saver(),
+        composition_enabled: composition_enabled(),
+    }
+}
+
+#[cfg(windows)]
+fn transparency_enabled() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let path: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+        .encode_utf16()
+        .collect();
+    let name: Vec<u16> = "EnableTransparency\0".encode_utf16().collect();
+    let mut value: u32 = 1;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            path.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            &mut value as *mut u32 as *mut core::ffi::c_void,
+            &mut size,
+        )
+    };
+    status != 0 || value != 0
+}
+
+#[cfg(windows)]
+fn remote_session() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}
+
+#[cfg(windows)]
+fn battery_saver() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetSystemPowerStatus(&mut status) } != 0;
+    ok && status.SystemStatusFlag == 1
+}
+
+#[cfg(windows)]
+fn composition_enabled() -> bool {
+    let mut enabled = 0i32;
+    let ok = unsafe { windows_sys::Win32::Graphics::Dwm::DwmIsCompositionEnabled(&mut enabled) } == 0;
+    ok && enabled != 0
+}
+
+#[cfg(not(windows))]
+fn transparency_enabled() -> bool {
+    true
+}
+#[cfg(not(windows))]
+fn remote_session() -> bool {
+    false
+}
+#[cfg(not(windows))]
+fn battery_saver() -> bool {
+    false
+}
+#[cfg(not(windows))]
+fn composition_enabled() -> bool {
+    false
+}
+
+/// Windows 11 draws its own system backdrop (Mica or acrylic) through DWM, which is a different
+/// route from the Windows 10 accent: the accent call is accepted on 11 and composites nothing, so a
+/// window using only that path stays a black slab there.
+#[cfg(windows)]
+fn windows_build_number() -> u32 {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let path: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\0"
+        .encode_utf16()
+        .collect();
+    let name: Vec<u16> = "CurrentBuildNumber\0".encode_utf16().collect();
+    let mut buffer = [0u16; 32];
+    let mut size = (buffer.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            path.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr() as *mut core::ffi::c_void,
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return 0;
+    }
+    let text = String::from_utf16_lossy(&buffer);
+    text.trim_end_matches('\0').trim().parse().unwrap_or(0)
+}
+
+/// Asks DWM for the Windows 11 system backdrop on the app's own window. True when DWM accepted it.
+#[cfg(windows)]
+fn apply_system_backdrop(window: &WebviewWindow) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+    const DWMSBT_TRANSIENTWINDOW: i32 = 3;
+    let Ok(handle) = window.hwnd() else {
+        return false;
+    };
+    let hwnd = handle.0 as *mut core::ffi::c_void;
+    let dark: i32 = 1;
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const i32 as *const core::ffi::c_void,
+            4,
+        );
+    }
+    let backdrop: i32 = DWMSBT_TRANSIENTWINDOW;
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const i32 as *const core::ffi::c_void,
+            4,
+        )
+    };
+    result == 0
+}
+
+#[cfg(not(windows))]
+fn apply_system_backdrop(_window: &WebviewWindow) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn windows_build_number() -> u32 {
+    0
 }

@@ -1,54 +1,106 @@
-# Rhiza · Claude Code planning kit
+# Rhiza
 
-Find a project once, see every copy and remote, and understand what needs attention before changing anything. The first working build is a local dashboard. GitHub and GitLab add inventory to that same view.
+Rhiza is a Windows desktop app for people who keep a lot of Git repositories on one machine. It finds every repository under the folders you point it at, shows the state of all of them in one place, and gets you into the one that needs attention without opening a terminal.
 
-**Start with the [implementation board](docs/plans/README.md).** This package contains design decisions, checklists and project-scoped Claude Code workflows. It contains no implementation or installed dependencies.
+![The Rhiza dashboard, showing the repository health strip, filters and repo cards](docs/assets/rhiza-dashboard.jpg)
 
-## Start in Claude Code
+## Install (Windows)
 
-1. Extract the contents, including the hidden .claude directory, into a new project root. If the repository already has instructions, merge them manually. Keep its existing CLAUDE.md.
-2. Open Claude Code at the root in Plan Mode. Run `/sg-plan 01` to compare the first checklist with the actual repository and prepare its file-level execution plan.
-3. After reviewing the proposed changes, switch to an editing mode and run `/sg-build 01.1`. Use `/sg-verify 01` to audit the whole module and `/sg-handoff 01` to save a restart point.
-4. When adding a provider, use `/sg-provider gitlab` or a new provider name for an adapter gap review. For a write flow, run `/sg-risk 14` before enabling the action.
+1. Open the [latest release](https://github.com/adham-2002/rhiza/releases/latest).
+2. Download `Rhiza_<version>_x64-setup.exe`.
+3. Run it and follow the installer. Rhiza opens when it finishes.
 
-If commands are unavailable, open the corresponding SKILL.md and follow the workflow manually. This is a project convention built around Claude Code Plan Mode, project skills and path-scoped rules. The checklist format is a custom choice.
+Requirements: Windows 10 or 11, 64-bit, plus [Git for Windows](https://git-scm.com/download/win) 2.30 or newer on your `PATH`. Rhiza uses the `git` already installed on your machine.
 
-## Product decisions
+**Windows SmartScreen will warn you.** The build is not code-signed yet, so Windows shows "Windows protected your PC" for an unknown publisher. Choose **More info**, then **Run anyway**. If you would rather not, build it yourself from source; the steps are below.
 
-| Question                    | Proposed default                                                           | Why                                                                                                               |
-| --------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| What is a project?          | A product or initiative with zero or more repositories and folders         | One CRM can have separate web, API and Flutter codebases.                                                         |
-| What is local?              | Catalog, notes, views, history cache and audit records stay on this device | Local search works offline. No Rhiza account or hosted backend.                                               |
-| Which providers?            | GitHub.com, GitLab.com and HTTPS self-managed GitLab in v1                 | Multiple accounts supported. Other Git URLs remain visible without provider inventory.                            |
-| What changes automatically? | Cached display, focused local refresh and configured account inventory     | No automatic pull, push, folder moves, remote changes or agent writes.                                            |
-| What ships first?           | Windows desktop with English UI and mixed-direction path support           | Keep platform-specific process and credential handling isolated. Full Arabic UI and other OS packages can follow. |
+## The problem it solves
 
-## Reference review
+Once you have twenty or fifty repositories, the questions that matter are not about one repository. They are "what did I leave uncommitted", "what is ahead of its remote", "which folder is not a repo at all", and "which of these did I forget about". Answering that with `ls`, `cd` and `git status` in a loop is slow and easy to get wrong.
 
-The original Rhiza notes supplied the 27-project benchmark, desktop stack, Git operations, standalone MCP and release expectations. These decisions resolve conflicting recommendations in the notes.
+Rhiza answers it in one screen: a health strip that summarises the whole inventory, a filter row that narrows to what you care about, and a card or table row per repository with its branch, changes, sync state and last commit. Nothing is pushed, ever.
 
-- A generic command accepting arbitrary arguments bypasses operation policy. Start with the typed runner. The native layer owns filesystem traversal and process execution. Pure TS handles parsing, grouping and matching decisions.
-- HEAD and index timestamps cannot establish worktree freshness. Cache for display, rescan for truth. Show unknown when tracking or provider data is missing.
-- Keep untracked entries in normal list scans. A fast fallback that omits them must show incomplete status. Include stash count in the status call.
-- Use paginated account inventories in place of a fixed 200-repository limit. Extend the original single-account scope to support separate work and personal access.
-- Put the journal before remote operations and the reviewed commit path before folder publication. Reuse those same flows for first push.
-- Distinguish offline MCP reads from agent writes. The v1 helper never migrates or updates the catalog.
-- Verify actual package versions during bootstrap. The supplied version numbers, example imports and performance estimates are inputs to test.
+## Features
 
-## Reading map
+- **Inventory scan**: point Rhiza at a folder, set a depth, and it finds every checkout, plain folder and hidden repository under it.
+- **Health at a glance**: a proportional bar across the whole list (uncommitted, stashed, ahead, plain folder, in sync) with counts, which collapses to per-repo squares when you filter down to 40 or fewer.
+- **Filters that compose**: repository name and path search, per-group tags, status filters (changed, ahead, behind, stashes, issues), and starred, remote, local-only and hidden views.
+- **Repository detail**: branch, upstream, ahead/behind, staged, unstaged, untracked, conflicts, stashes, recent commits and the files behind them.
+- **Providers**: connect GitHub or GitLab with a personal access token, or browse any GitHub account's public repositories without a token. Tokens are encrypted with Windows DPAPI and never written to the app database.
+- **Clone with a review step**: choose repositories, see what will be cloned, what already exists locally and which names collide, then clone with per-repository progress and git's own error message when one fails.
+- **Activity and analytics**: a 14-day view of what moved across the workspace, top authors, per-group distribution.
+- **Themes**: 21 built-in themes, including a transparent one that uses the Windows acrylic backdrop, with tint and frost controls and a background picture.
+- **MCP server**: an optional read-only server that exposes the inventory to MCP clients such as Claude Code.
 
-| Document                                | Use it for                                                   |
-| --------------------------------------- | ------------------------------------------------------------ |
-| [Catalog](docs/design/catalog.md)       | IDs, relational constraints, freshness and porcelain parsing |
-| [Providers](docs/design/providers.md)   | Account lifecycle, matching examples and adding another host |
-| [Interfaces](docs/design/interfaces.md) | Screens, typed operations and read-only MCP contracts        |
-| [Safety](docs/design/safety.md)         | Side effects, approvals, failures and recovery               |
-| [Verification](docs/qa/verification.md) | Test commands, fixture lab, targets and release gates        |
-| [Coverage](docs/qa/coverage.md)         | Original scope, additions and deferred choices               |
-| [References](docs/design/references.md) | Official documentation to consult when implementing          |
+## Development
 
-## A realistic acceptance scenario
+| Tool | Version | Notes |
+| --- | --- | --- |
+| Node.js | 20 or newer | `node -v` |
+| pnpm | 9 or newer | `corepack enable` picks up the pinned version |
+| Rust | stable | `rustup default stable` |
+| Visual Studio Build Tools | 2022 | the "Desktop development with C++" workload, for the MSVC linker |
+| WebView2 | current | preinstalled on Windows 11, ships with Edge on Windows 10 |
+| Git | 2.30 or newer | on `PATH` |
 
-Create a Fair Direction workspace and a Personal workspace. Group the CRM web and API repositories on GitHub with a mobile GitLab project. Give the API a second local clone. Keep a separate Frameic project and a local prototype without Git. Mark one API copy dirty and leave the mobile repository remote-only. Searching CRM must show one product, three repositories and two independent API copies. Opening the dirty copy must never launch the clean one. Cloning mobile must add a checkout to the existing product. Disconnecting GitLab must preserve that checkout and its project notes.
+```powershell
+git clone https://github.com/adham-2002/rhiza.git
+cd rhiza
+pnpm install
+pnpm dev
+```
 
-These are synthetic examples. No real account, repository or filesystem inventory was inspected.
+Build a release binary and the installer:
+
+```powershell
+pnpm tauri build --bundles nsis
+```
+
+The installer lands in `apps/desktop/src-tauri/target/release/bundle/nsis/`.
+
+Run the checks CI runs:
+
+```powershell
+pnpm typecheck
+pnpm lint
+pnpm test
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow, commit conventions and what review expects.
+
+## Project structure
+
+```
+apps/desktop/          Tauri desktop app
+  src/                 React + TypeScript UI
+  src-tauri/           Rust shell, commands and bundled config
+crates/
+  domain/              core types, no IO
+  application/         use cases: scan, status, clone, publish, dashboard
+  git/                 git invocation, status parsing, secret scanning
+  providers/           GitHub and GitLab adapters
+  storage/             SQLite persistence
+  mcp/                 the read-only MCP server binary
+docs/                  architecture, design notes, plans, runbooks, evidence
+scripts/               repository tooling
+```
+
+The rules that keep the layers honest: `domain` has no IO, `application` depends on traits rather than on git or HTTP, and the Tauri layer only wires commands to use cases.
+
+## Roadmap
+
+- Code signing, so SmartScreen stops warning on install.
+- A licence decision, then a `LICENSE` file.
+- Provider write operations behind an explicit confirmation step.
+- macOS and Linux builds.
+
+## Contributing
+
+Issues and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), and open an issue before a large change so we can agree on the shape first.
+
+## Status
+
+Early. The app is used daily by its author on a workspace of about a hundred repositories, but the API and the database schema can still change between releases.

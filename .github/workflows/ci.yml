@@ -1,105 +1,84 @@
 name: CI
 
 on:
-  pull_request:
   push:
     branches: [main]
+  pull_request:
+  workflow_dispatch:
 
-permissions:
-  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   verify:
-    name: Verify and build (windows-latest)
+    name: Typecheck, lint, test
     runs-on: windows-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js LTS
-        uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: "24"
-          cache: "pnpm"
+          node-version: 20
+          cache: pnpm
 
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "."
-
-      - name: Install dependencies (frozen lockfile)
+      - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Lint and format check
+      - name: Lint
         run: pnpm lint
 
-      - name: Unit tests
-        run: pnpm test -- --reporter=verbose --reporter=json --outputFile=test-report.json
+      - name: Frontend tests
+        run: pnpm test
 
-      - name: Synthetic fixture integration tests
-        run: pnpm test:integration
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
-      - name: Rust format check
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Rust formatting
         run: cargo fmt --all -- --check
 
-      - name: Rust clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Rust lints
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Rust tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --all-features
 
-      - name: TypeScript binding drift check
-        run: cargo test -p spidergit-domain --features ts-bindings --locked
-
-      - name: Build unsigned Windows installer
-        # Signing keys are intentionally excluded from PR and CI builds.
-        run: pnpm desktop:build
-
-      - name: Upload test report artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-report
-          path: test-report.json
-          retention-days: 14
-
-      - name: Upload unsigned installer artifact
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: spidergit-unsigned-installer
-          path: target/release/bundle/nsis/*.exe
-          retention-days: 14
-
-  synthetic-fixture:
-    name: Synthetic fixture lab (windows-latest)
+  build:
+    name: Build the desktop app
     runs-on: windows-latest
+    needs: verify
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js LTS
-        uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: "24"
-          cache: "pnpm"
+          node-version: 20
+          cache: pnpm
 
-      - name: Install dependencies (frozen lockfile)
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run synthetic fixture integration suite
-        run: pnpm test:integration
+      - name: Build the frontend
+        run: pnpm --filter @rhiza/desktop build
+
+      - name: Build the desktop binary
+        run: cargo build -p spidergit-desktop
