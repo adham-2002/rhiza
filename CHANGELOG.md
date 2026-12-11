@@ -2,6 +2,16 @@
 
 All notable changes to Rhiza are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.1.3] - 2026-12-11
+
+### Fixed
+
+- The desktop now shows through the Clear theme. Measured against a white window behind the app, the window read a flat 95 before and reads 190 with the fix; the theme had been laying 70% of its own ink over everything, which buried whatever Windows put behind the window.
+- The Clear theme is readable over a bright desktop as well as a dark one: body text holds 4.67:1 over white and 12.88:1 over black, headings 6.64:1 and 18.3:1.
+
+### Changed
+
+- With a theme that paints its own surface, the Background and Glass controls are disabled and say why, instead of looking live and doing nothing.
 ## [0.1.2] - 2026-12-11
 
 ### Fixed

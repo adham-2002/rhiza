@@ -56,10 +56,6 @@ body,
   background-color: transparent;
 }
 
-[data-backdrop="on"] .sg-shell-root,
-[data-backdrop="on"] .sg-shell {
-  background-color: transparent;
-}
 
 .sg-backdrop {
   position: fixed;
