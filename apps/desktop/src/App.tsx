@@ -771,10 +771,16 @@ function AppContent({
     const wantsAcrylic = theme.flags.backdrop === "acrylic" && backdropSource === "desktop";
     setWindowBackdrop(wantsAcrylic ? "acrylic" : "none")
       .then((applied) => {
-        setBackdrop(applied === "acrylic" || applied === "mica" ? applied : "none");
+        const resolved = applied === "acrylic" || applied === "mica" ? applied : "none";
+        setBackdrop(resolved);
+        // The theme asks for glass whether or not Windows granted it. Record what the window
+        // actually got, so the stylesheet can paint opaque surfaces when there is nothing to see
+        // through instead of leaving translucent panels over the window's white.
+        document.documentElement.setAttribute("data-backdrop-applied", resolved);
       })
       .catch(() => {
         setBackdrop("none");
+        document.documentElement.setAttribute("data-backdrop-applied", "none");
       });
   }, [theme, backdropSource]);
 
@@ -1261,7 +1267,7 @@ function AppContent({
         {/* Top Application Header Bar */}
         <header className="sg-chrome sg-shell sg-border relative z-20 flex h-12 shrink-0 items-center justify-between border-b px-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#0B0D10] ring-1 ring-[var(--sg-line,rgba(35,42,51,1))]">
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--sg-tint)] ring-1 ring-[var(--sg-border)]">
               <RhizaMark size={18} />
             </div>
             <h1 className="sg-text-strong text-sm font-bold tracking-[-0.02em]">rhiza</h1>

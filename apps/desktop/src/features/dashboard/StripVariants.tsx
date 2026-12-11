@@ -181,7 +181,7 @@ function GroupedPills({ rows }: { rows: InventoryRow[] }) {
           <span className="w-[150px] shrink-0 sg-text-muted">{STATE_LABEL[g.key]}</span>
           <span
             className="inline-flex h-4 items-center rounded-full px-1.5 font-mono-tabular text-[10px] font-semibold"
-            style={{ backgroundColor: STATE_COLOR[g.key], color: "#0b0d12" }}
+            style={{ backgroundColor: STATE_COLOR[g.key], color: "var(--sg-accent-ink)" }}
           >
             {g.count}
           </span>
@@ -217,7 +217,7 @@ function PackedSquares({ rows }: { rows: InventoryRow[] }) {
               width: side,
               height: side,
               backgroundColor: STATE_COLOR[g.key],
-              color: "#0b0d12",
+              color: "var(--sg-accent-ink)",
             }}
           >
             {g.count}

@@ -1,74 +1,7 @@
 @import "tailwindcss";
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-:root,
-[data-theme="dark"] {
-  color-scheme: dark;
-  --sg-canvas: #202020;
-  --sg-chrome: #1c1c1c;
-  --sg-card: #2b2b2b;
-  --sg-table: #252525;
-  --sg-input: #2b2b2b;
-  --sg-group: #262626;
-  --sg-hover: #323232;
-  --sg-nav-active: #2b2b2b;
-  --sg-selected: #2f3338;
-  --sg-border: #333333;
-  --sg-border-strong: #3e3e3e;
-  --sg-text: #d4d4d4;
-  --sg-text-strong: #f3f3f3;
-  --sg-text-muted: #b4bac6;
-  --sg-text-faint: #a2aab8;
-  --sg-accent: #25b89a;
-  --sg-accent-hover: #2dd4bf;
-  --sg-accent-ink: #0f1715;
-  --sg-badge-bg: #363636;
-  --sg-card-shadow: none;
-}
-
-[data-theme="light"] {
-  color-scheme: light;
-  --sg-canvas: #fafafa;
-  --sg-chrome: #f3f3f3;
-  --sg-card: #ffffff;
-  --sg-table: #ffffff;
-  --sg-input: #ffffff;
-  --sg-group: #f0f0f0;
-  --sg-hover: #efefef;
-  --sg-nav-active: #e7e7e7;
-  --sg-selected: #e8f5f2;
-  --sg-border: #e5e5e5;
-  --sg-border-strong: #d4d4d4;
-  --sg-text: #404040;
-  --sg-text-strong: #171717;
-  --sg-text-muted: #666666;
-  --sg-text-faint: #8c8c8c;
-  --sg-accent: #0f9f84;
-  --sg-accent-hover: #0b8770;
-  --sg-accent-ink: #ffffff;
-  --sg-badge-bg: #eeeeee;
-  --sg-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-}
-
-/* Shape and semantic tokens. applyTheme() overwrites every one of these from the theme
-   registry, so a theme can change radius, density, fonts and accent without touching a component. */
-:root {
-  --sg-danger: #ef4444;
-  --sg-warn: #f59e0b;
-  --sg-ok: #34d399;
-  --sg-info: #38bdf8;
-  --sg-tag-1: #a78bfa;
-  --sg-tag-2: #f472b6;
-  --sg-tag-3: #fb923c;
-  --sg-tag-4: #818cf8;
-  --sg-radius: 8px;
-  --sg-row-h: 34px;
-  --sg-card-pad: 16px;
-  --sg-card-border: 1px;
-  --sg-font-sans:
-    "Segoe UI Variable", "Segoe UI", "IBM Plex Sans", system-ui, -apple-system, sans-serif;
-  --sg-font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
-}
+@import "./styles/tokens.css";
 
 html,
 body,
@@ -181,11 +114,11 @@ body,
    through it. The token path alone left cards flat, so the Clear backdrop gets an explicit
    surface here, scoped to the themes that paint a backdrop (data-backdrop="on"). */
 [data-backdrop="on"] .sg-card {
-  background-color: rgba(20, 23, 28, 0.55);
+  background-color: var(--sg-card);
 }
 
 [data-backdrop="on"] .sg-card-interactive:hover {
-  background-color: rgba(26, 31, 38, 0.7);
+  background-color: var(--sg-hover);
 }
 
 .sg-card {
@@ -348,7 +281,7 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.3);
+  background: color-mix(in srgb, var(--sg-text-faint) 30%, transparent);
   border-radius: 999px;
 }
 
@@ -359,4 +292,17 @@ body,
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+/* When Windows gives the window no material (an older build, a remote session, a policy that
+   blocks it), the Clear theme's translucent panels have nothing behind them and the WebView's
+   white shows through the whole app. Paint the theme's own opaque base in that case, so a missing
+   backdrop costs the glass effect rather than the theme. */
+[data-backdrop-applied="none"] body,
+[data-backdrop-applied="none"] #root {
+  background-color: var(--sg-tint);
+}
+
+[data-backdrop-applied="none"] .sg-shell-root,
+[data-backdrop-applied="none"] .sg-shell {
+  background-color: var(--sg-chrome);
 }

@@ -3,15 +3,15 @@ import { Activity, Check, Cloud, Download, Monitor, RefreshCw } from "lucide-rea
 import { getWeeklyActivityReport, type InventoryRow } from "../../lib/ipc.ts";
 
 const CHART_COLORS = [
-  "#38bdf8",
-  "#34d399",
-  "#a78bfa",
-  "#f59e0b",
-  "#f472b6",
-  "#2dd4bf",
-  "#fb923c",
-  "#818cf8",
-  "#ef4444",
+  "var(--sg-info)",
+  "var(--sg-ok)",
+  "var(--sg-tag-1)",
+  "var(--sg-warn)",
+  "var(--sg-tag-2)",
+  "var(--sg-accent-hover)",
+  "var(--sg-tag-3)",
+  "var(--sg-tag-4)",
+  "var(--sg-danger)",
 ] as const;
 
 function colorForKey(key: string): string {
@@ -40,18 +40,43 @@ function initials(name: string): string {
  * Ink that stays readable on a coloured chip: dark on light fills, white on dark ones. White on the
  * emerald author colour measured 1.92:1, which is below any usable threshold.
  */
+function parseChannels(value: string): [number, number, number] | null {
+  const text = value.trim();
+  if (text.startsWith("#")) {
+    const hex = text.slice(1);
+    const full =
+      hex.length === 3
+        ? hex
+            .split("")
+            .map((c) => c + c)
+            .join("")
+        : hex;
+    if (full.length < 6) return null;
+    return [
+      parseInt(full.slice(0, 2), 16),
+      parseInt(full.slice(2, 4), 16),
+      parseInt(full.slice(4, 6), 16),
+    ];
+  }
+  const numbers = text.match(/[\d.]+/g);
+  if (numbers && numbers.length >= 3) {
+    return [Number(numbers[0]), Number(numbers[1]), Number(numbers[2])];
+  }
+  return null;
+}
+
 function inkFor(color: string): string {
-  const hex = color.replace("#", "");
-  if (hex.length < 6) return "#ffffff";
+  const resolved = color.startsWith("var(")
+    ? getComputedStyle(document.documentElement).getPropertyValue(color.slice(4, -1)).trim()
+    : color;
+  const channels = parseChannels(resolved);
+  if (!channels) return "var(--sg-text-strong)";
   const lin = (c: number) => {
     const v = c / 255;
     return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
   };
-  const r = parseInt(hex.slice(0, 2), 16);
-  const g = parseInt(hex.slice(2, 4), 16);
-  const b = parseInt(hex.slice(4, 6), 16);
-  const lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-  return lum > 0.18 ? "#0b0d12" : "#ffffff";
+  const lum = 0.2126 * lin(channels[0]) + 0.7152 * lin(channels[1]) + 0.0722 * lin(channels[2]);
+  return lum > 0.18 ? "var(--sg-accent-ink)" : "var(--sg-text-strong)";
 }
 
 function rowTimestamp(row: InventoryRow): number | null {
@@ -459,14 +484,14 @@ export function ActivityView({
                   fill="none"
                   stroke="currentColor"
                   strokeWidth="5"
-                  className="text-zinc-300 dark:text-zinc-700"
+                  className="text-[var(--sg-border)]"
                 />
                 <circle
                   cx="28"
                   cy="28"
                   r={healthRadius}
                   fill="none"
-                  stroke={metrics.healthPct >= 80 ? "#22c55e" : "#f59e0b"}
+                  stroke={metrics.healthPct >= 80 ? "var(--sg-ok)" : "var(--sg-warn)"}
                   strokeWidth="5"
                   strokeLinecap="round"
                   strokeDasharray={healthCirc}
