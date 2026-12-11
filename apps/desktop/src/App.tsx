@@ -782,7 +782,6 @@ function AppContent({
               : "Windows refused the blur for this window, so the theme paints its own surface."
       : null;
 
-
   useEffect(() => {
     applyTheme(theme);
     // The OS draws the caption bar above a transparent window, so it has to wear the theme's own

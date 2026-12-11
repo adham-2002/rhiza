@@ -18,7 +18,12 @@ export interface GlassControlsProps {
 }
 
 /** Two plain sliders over the OS backdrop: how much tint, and how much extra frost. */
-export function GlassControls({ backdrop, source = "desktop", onChange, withheldReason }: GlassControlsProps) {
+export function GlassControls({
+  backdrop,
+  source = "desktop",
+  onChange,
+  withheldReason,
+}: GlassControlsProps) {
   const [settings, setSettings] = useState<GlassSettings>(() => loadGlass());
 
   useEffect(() => {
