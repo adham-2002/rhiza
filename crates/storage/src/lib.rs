@@ -92,6 +92,78 @@ impl Catalog {
         Ok(id)
     }
 
+    pub fn update_workspace(
+        &self,
+        workspace_id: &str,
+        label: &str,
+        identity_ref: Option<&str>,
+    ) -> Result<usize, StorageError> {
+        Ok(self.conn.execute(
+            "UPDATE workspace
+             SET label = ?1, identity_ref = ?2, updated_at = datetime('now')
+             WHERE id = ?3",
+            params![label, identity_ref, workspace_id],
+        )?)
+    }
+
+    pub fn count_workspaces(&self) -> Result<i64, StorageError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM workspace", [], |row| row.get(0))?)
+    }
+
+    /// Deletes a workspace and its catalog records in one transaction. Never touches files on disk.
+    pub fn delete_workspace(&mut self, workspace_id: &str) -> Result<usize, StorageError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM annotation
+             WHERE (target_kind = 'project' AND target_id IN (SELECT id FROM project WHERE workspace_id = ?1))
+                OR (target_kind = 'repository' AND target_id IN (SELECT id FROM repository WHERE workspace_id = ?1))
+                OR (target_kind = 'local_item' AND target_id IN (
+                    SELECT li.id FROM local_item li
+                    JOIN root r ON r.id = li.root_id
+                    WHERE r.workspace_id = ?1
+                ))",
+            params![workspace_id],
+        )?;
+        let affected = tx.execute("DELETE FROM workspace WHERE id = ?1", params![workspace_id])?;
+        tx.commit()?;
+        Ok(affected)
+    }
+
+    /// Reassigns a registered root to `target_workspace_id` in one transaction.
+    /// Clears project assignments on items under that root since projects are workspace-scoped.
+    pub fn move_root_to_workspace(
+        &mut self,
+        root_id: &str,
+        target_workspace_id: &str,
+    ) -> Result<usize, StorageError> {
+        let tx = self.conn.transaction()?;
+        let affected = tx.execute(
+            "UPDATE root SET workspace_id = ?1, updated_at = datetime('now') WHERE id = ?2",
+            params![target_workspace_id, root_id],
+        )?;
+        if affected > 0 {
+            tx.execute(
+                "UPDATE local_item
+                 SET project_id = NULL, updated_at = datetime('now')
+                 WHERE root_id = ?1",
+                params![root_id],
+            )?;
+            tx.execute(
+                "UPDATE repository
+                 SET workspace_id = ?1, project_id = NULL, updated_at = datetime('now')
+                 WHERE id IN (
+                     SELECT DISTINCT repo_id FROM local_item
+                     WHERE root_id = ?2 AND repo_id IS NOT NULL
+                 )",
+                params![target_workspace_id, root_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(affected)
+    }
+
     pub fn register_root(
         &self,
         workspace_id: &str,
@@ -143,13 +215,16 @@ impl Catalog {
         ) {
             self.conn.execute(
                 "UPDATE local_item
-                 SET display_path = ?1, repo_id = COALESCE(?2, repo_id),
-                     common_git_dir_key = COALESCE(?3, common_git_dir_key),
-                     last_seen_generation = MAX(last_seen_generation, ?4),
+                 SET root_id = ?1,
+                     display_path = ?2,
+                     repo_id = COALESCE(?3, repo_id),
+                     common_git_dir_key = COALESCE(?4, common_git_dir_key),
+                     last_seen_generation = MAX(last_seen_generation, ?5),
                      missing_since = NULL,
                      updated_at = datetime('now')
-                 WHERE id = ?5",
+                 WHERE id = ?6",
                 params![
+                    root_id,
                     display_path,
                     repo_id,
                     common_git_dir_key,
@@ -702,5 +777,102 @@ mod tests {
 
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(&backup_path);
+    }
+
+    #[test]
+    fn workspace_update_delete_root_move_and_project_item_assignment() {
+        let mut catalog = Catalog::open_in_memory().expect("open catalog");
+        let ws1 = catalog
+            .create_workspace("Work", Some("old@work.dev"))
+            .expect("ws1");
+        let ws2 = catalog.create_workspace("Personal", None).expect("ws2");
+        assert_eq!(catalog.count_workspaces().expect("count"), 2);
+
+        // Update workspace label & identity
+        assert_eq!(
+            catalog
+                .update_workspace(&ws1, "Client Work", Some("me@client.dev"))
+                .expect("update"),
+            1
+        );
+
+        let root = catalog
+            .register_root(&ws1, "c:/work", "C:\\Work", "vol-1", 3)
+            .expect("root");
+        let proj = catalog.create_project(&ws1, "Platform").expect("proj");
+        let repo = catalog
+            .create_repository(&ws1, Some(&proj), "api")
+            .expect("repo");
+        let item = catalog
+            .upsert_local_item(
+                &root,
+                Some(&repo),
+                "C:\\Work\\api",
+                "c:/work/api",
+                Some("c:/work/api/.git"),
+                LocalItemKind::Checkout,
+                TrustState::Trusted,
+                1,
+            )
+            .expect("item");
+
+        // Assign local item to project and list projects with counts
+        assert_eq!(
+            catalog
+                .assign_local_item_to_project(&item, Some(&proj))
+                .expect("assign"),
+            1
+        );
+        let projects = catalog.list_projects(&ws1).expect("list projects");
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].0.label, "Platform");
+        assert_eq!(projects[0].1, 1);
+
+        // Move root to ws2: item follows root and project link clears since projects are workspace-scoped
+        assert_eq!(
+            catalog
+                .move_root_to_workspace(&root, &ws2)
+                .expect("move root"),
+            1
+        );
+        let project_after_move: Option<String> = catalog
+            .connection()
+            .query_row(
+                "SELECT project_id FROM local_item WHERE id = ?1",
+                [&item],
+                |r| r.get(0),
+            )
+            .expect("query item");
+        assert_eq!(project_after_move, None);
+        let root_ws: String = catalog
+            .connection()
+            .query_row(
+                "SELECT workspace_id FROM root WHERE id = ?1",
+                [&root],
+                |r| r.get(0),
+            )
+            .expect("query root");
+        assert_eq!(root_ws, ws2);
+
+        // Delete ws1: removes ws1 and its project, leaves ws2 and moved root intact
+        assert_eq!(catalog.delete_workspace(&ws1).expect("delete ws1"), 1);
+        assert_eq!(catalog.count_workspaces().expect("count after"), 1);
+        assert!(catalog.list_projects(&ws1).expect("empty").is_empty());
+
+        // Create and delete a project in ws2 leaves item intact
+        let p2 = catalog.create_project(&ws2, "Side Project").expect("p2");
+        catalog
+            .assign_local_item_to_project(&item, Some(&p2))
+            .expect("assign p2");
+        assert_eq!(catalog.delete_project(&p2).expect("delete p2"), 1);
+        let item_exists: i64 = catalog
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM local_item WHERE id = ?1 AND project_id IS NULL",
+                [&item],
+                |r| r.get(0),
+            )
+            .expect("item intact");
+        assert_eq!(item_exists, 1);
     }
 }

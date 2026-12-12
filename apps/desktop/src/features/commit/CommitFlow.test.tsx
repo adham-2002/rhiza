@@ -26,9 +26,13 @@ const READY_HEALTH: HealthResponse = {
 
 const SNAPSHOT: DashboardSnapshot = {
   activeWorkspaceId: "ws-1",
-  workspaces: [{ id: "ws-1", label: "Work", identityRef: null, rootCount: 1 }],
+  workspaces: [
+    { id: "ws-1", label: "Work", identityRef: null, rootCount: 1, itemCount: 1, projectCount: 0 },
+  ],
+  projects: [],
+  tags: [],
   accounts: [],
-  roots: [{ id: "root-1", displayPath: "C:\\Work", depth: 3, itemCount: 1 }],
+  roots: [{ id: "root-1", workspaceId: "ws-1", displayPath: "C:\\Work", depth: 3, itemCount: 1 }],
   totalCheckouts: 1,
   needsAttentionCount: 0,
   plainFoldersCount: 0,
@@ -36,6 +40,8 @@ const SNAPSHOT: DashboardSnapshot = {
     {
       id: "item-1",
       rootId: "root-1",
+      projectId: null,
+      tagIds: [],
       name: "alpha-api",
       displayPath: "C:\\Work\\alpha-api",
       kind: "checkout",

@@ -9,6 +9,68 @@ pub struct WorkspaceSummary {
     pub label: String,
     pub identity_ref: Option<String>,
     pub root_count: u32,
+    pub item_count: u32,
+    pub project_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct ProjectSummary {
+    pub id: String,
+    pub workspace_id: String,
+    pub label: String,
+    pub archived: bool,
+    pub item_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct TagSummary {
+    pub id: String,
+    pub workspace_id: String,
+    pub label: String,
+    pub item_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct ActionJournalItem {
+    pub id: String,
+    pub operation: String,
+    pub state: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub error_code: Option<String>,
+    pub redacted_summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct BranchSummary {
+    pub name: String,
+    pub is_current: bool,
+    pub upstream: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct StashSummary {
+    pub index: u32,
+    pub reference: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct CheckoutRefs {
+    pub branches: Vec<BranchSummary>,
+    pub stashes: Vec<StashSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -38,6 +100,7 @@ pub struct ProviderAccountIdentity {
 #[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
 pub struct RootSummary {
     pub id: String,
+    pub workspace_id: String,
     pub display_path: String,
     pub depth: u32,
     pub item_count: u32,
@@ -49,6 +112,8 @@ pub struct RootSummary {
 pub struct InventoryRow {
     pub id: String,
     pub root_id: String,
+    pub project_id: Option<String>,
+    pub tag_ids: Vec<String>,
     pub name: String,
     pub display_path: String,
     pub kind: LocalItemKind,
@@ -78,6 +143,8 @@ pub struct InventoryRow {
 pub struct DashboardSnapshot {
     pub active_workspace_id: String,
     pub workspaces: Vec<WorkspaceSummary>,
+    pub projects: Vec<ProjectSummary>,
+    pub tags: Vec<TagSummary>,
     pub accounts: Vec<ProviderAccountSummary>,
     pub roots: Vec<RootSummary>,
     pub rows: Vec<InventoryRow>,

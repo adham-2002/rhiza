@@ -11,6 +11,8 @@ afterEach(() => {
 const plainFolderRow: InventoryRow = {
   id: "item-1",
   rootId: "root-1",
+  projectId: null,
+  tagIds: [],
   name: "my-folder",
   displayPath: "C:\\Work\\my-folder",
   kind: "plain_folder",

@@ -89,6 +89,37 @@ pub fn validate_launcher_goto_template(template: &str) -> Result<(), &'static st
     build_launcher_goto_argv(template, Path::new("."), Path::new("./file"), 1).map(|_| ())
 }
 
+/// Resolves a bare launcher program name (such as `cursor` or `code`) against `PATH` using
+/// Windows `PATHEXT` (`.exe`, `.cmd`, `.bat`, `.com`) so users do not have to remember `.cmd`
+/// extensions when configuring editor templates. Paths that already include a directory separator
+/// or extension are returned as-is.
+pub fn resolve_launcher_program(program: &str) -> std::path::PathBuf {
+    let candidate = std::path::PathBuf::from(program);
+    #[cfg(windows)]
+    {
+        if candidate.components().count() == 1 && candidate.extension().is_none() {
+            let exts: Vec<String> = std::env::var("PATHEXT")
+                .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+                .collect();
+            if let Some(path_var) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_var) {
+                    for ext in &exts {
+                        let with_ext = dir.join(format!("{program}{ext}"));
+                        if with_ext.is_file() {
+                            return with_ext;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    candidate
+}
+
 fn tokenize(input: &str) -> Result<Vec<String>, &'static str> {
     let mut tokens = Vec::new();
     let mut current = String::new();

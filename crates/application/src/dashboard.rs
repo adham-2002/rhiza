@@ -4,15 +4,16 @@ use crate::discovery::{
 use crate::launcher::{
     DEFAULT_EXPLORER_TEMPLATE, DEFAULT_IDE_GOTO_TEMPLATE, DEFAULT_IDE_TEMPLATE,
     DEFAULT_TERMINAL_TEMPLATE, build_launcher_argv, build_launcher_goto_argv,
-    validate_launcher_goto_template, validate_launcher_template,
+    resolve_launcher_program, validate_launcher_goto_template, validate_launcher_template,
 };
 use crate::scheduler::OperationScheduler;
 use crate::writes::PushReviewFingerprint;
 use crate::writes::{ReviewStore, WriteReviewFingerprint};
 use spidergit_domain::{
-    AnnotationTargetKind, CheckoutDetail, CheckoutStatus, CommitPreview, DashboardSnapshot,
-    InventoryRow, IpcError, IpcErrorCode, LauncherSettings, LocalItemKind, ProviderAccountSummary,
-    ProviderKind, RootSummary, TrustState, WeeklyActivityReport, WorkspaceSummary,
+    ActionJournalItem, AnnotationTargetKind, BranchSummary, CheckoutDetail, CheckoutRefs,
+    CheckoutStatus, CommitPreview, DashboardSnapshot, InventoryRow, IpcError, IpcErrorCode,
+    LauncherSettings, LocalItemKind, ProjectSummary, ProviderAccountSummary, ProviderKind,
+    RootSummary, StashSummary, TrustState, WeeklyActivityReport, WorkspaceSummary,
 };
 use spidergit_git::operation::GitOperation;
 use spidergit_git::parsers::parse_log_bytes;
@@ -29,8 +30,66 @@ use spidergit_storage::journal::ActionState;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::time::Duration;
+
+const ACTIVE_WORKSPACE_SETTING_KEY: &str = "workspace.active_id";
+
+fn epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn validate_branch_name(raw: &str) -> Result<&str, IpcError> {
+    let trimmed = raw.trim();
+    let invalid = trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.ends_with('/')
+        || trimmed.ends_with(".lock");
+    if invalid {
+        return Err(IpcError::new(
+            IpcErrorCode::InvalidInput,
+            "Invalid branch name.",
+            false,
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn map_run_error(label: &str, err: RunError) -> IpcError {
+    match err {
+        RunError::Cancelled => IpcError::new(
+            IpcErrorCode::Cancelled,
+            format!("{label} was cancelled."),
+            true,
+        ),
+        RunError::TimedOut => {
+            IpcError::new(IpcErrorCode::Timeout, format!("{label} timed out."), true)
+        }
+        other => IpcError::new(
+            IpcErrorCode::Unavailable,
+            spidergit_domain::sanitize_safe_message(&format!("{label} failed: {other}")),
+            true,
+        ),
+    }
+}
+
+/// Per-repository live progress emitted during multi-repo refresh/fetch/trust scans so the UI can
+/// show which repositories are currently checking, checked, or failed instead of a single opaque
+/// loading spinner.
+#[derive(Debug, Clone)]
+pub struct SyncItemProgress {
+    pub item_id: String,
+    pub state: &'static str,
+    pub checked_at: Option<String>,
+    pub completed: u32,
+    pub total: u32,
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PersistedObservation {
@@ -116,11 +175,13 @@ impl LocalInventoryService {
             ));
         }
         let catalog = self.catalog.lock().expect("catalog lock");
+        let cleaned_identity = identity_ref.map(str::trim).filter(|s| !s.is_empty());
         let new_id = catalog
-            .create_workspace(trimmed, identity_ref.filter(|s| !s.trim().is_empty()))
+            .create_workspace(trimmed, cleaned_identity)
             .map_err(|_| {
                 IpcError::new(IpcErrorCode::Internal, "Failed to create workspace.", true)
             })?;
+        let _ = catalog.set_setting(ACTIVE_WORKSPACE_SETTING_KEY, &new_id);
         *self.active_workspace_id.lock().expect("ws lock") = new_id.clone();
         build_snapshot(&catalog, &new_id)
     }
@@ -142,8 +203,668 @@ impl LocalInventoryService {
                 false,
             ));
         }
+        let _ = catalog.set_setting(ACTIVE_WORKSPACE_SETTING_KEY, workspace_id);
         *self.active_workspace_id.lock().expect("ws lock") = workspace_id.to_string();
         build_snapshot(&catalog, workspace_id)
+    }
+
+    pub fn update_workspace(
+        &self,
+        workspace_id: &str,
+        label: &str,
+        identity_ref: Option<&str>,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Workspace name cannot be empty.",
+                false,
+            ));
+        }
+        let cleaned_identity = identity_ref.map(str::trim).filter(|s| !s.is_empty());
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let affected = catalog
+            .update_workspace(workspace_id, trimmed, cleaned_identity)
+            .map_err(|_| {
+                IpcError::new(IpcErrorCode::Internal, "Failed to update workspace.", true)
+            })?;
+        if affected == 0 {
+            return Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "Selected workspace does not exist.",
+                false,
+            ));
+        }
+        let active_ws = self.current_workspace();
+        build_snapshot(&catalog, &active_ws)
+    }
+
+    /// Deletes a workspace's catalog records without ever touching files on disk.
+    /// Refuses to delete the last remaining workspace.
+    pub fn delete_workspace(&self, workspace_id: &str) -> Result<DashboardSnapshot, IpcError> {
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        let total = catalog.count_workspaces().map_err(|_| {
+            IpcError::new(IpcErrorCode::Internal, "Failed to check workspaces.", true)
+        })?;
+        if total <= 1 {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Cannot delete the last remaining workspace.",
+                false,
+            ));
+        }
+        let affected = catalog.delete_workspace(workspace_id).map_err(|_| {
+            IpcError::new(IpcErrorCode::Internal, "Failed to delete workspace.", true)
+        })?;
+        if affected == 0 {
+            return Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "Selected workspace does not exist.",
+                false,
+            ));
+        }
+        let mut active_ws = self.current_workspace();
+        if active_ws == workspace_id {
+            let fallback: String = catalog
+                .connection()
+                .query_row(
+                    "SELECT id FROM workspace ORDER BY created_at ASC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|_| {
+                    IpcError::new(
+                        IpcErrorCode::Internal,
+                        "Failed to locate fallback workspace.",
+                        false,
+                    )
+                })?;
+            let _ = catalog.set_setting(ACTIVE_WORKSPACE_SETTING_KEY, &fallback);
+            *self.active_workspace_id.lock().expect("ws lock") = fallback.clone();
+            active_ws = fallback;
+        }
+        build_snapshot(&catalog, &active_ws)
+    }
+
+    pub fn move_root_to_workspace(
+        &self,
+        root_id: &str,
+        target_workspace_id: &str,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        let target_exists: i64 = catalog
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM workspace WHERE id = ?1",
+                [target_workspace_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if target_exists == 0 {
+            return Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "Target workspace does not exist.",
+                false,
+            ));
+        }
+        let affected = catalog
+            .move_root_to_workspace(root_id, target_workspace_id)
+            .map_err(|_| {
+                IpcError::new(
+                    IpcErrorCode::Internal,
+                    "Failed to move root to target workspace.",
+                    true,
+                )
+            })?;
+        if affected == 0 {
+            return Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "Selected root does not exist.",
+                false,
+            ));
+        }
+        let active_ws = self.current_workspace();
+        build_snapshot(&catalog, &active_ws)
+    }
+
+    pub fn create_project(&self, label: &str) -> Result<DashboardSnapshot, IpcError> {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Project name cannot be empty.",
+                false,
+            ));
+        }
+        let ws_id = self.current_workspace();
+        let catalog = self.catalog.lock().expect("catalog lock");
+        catalog.create_project(&ws_id, trimmed).map_err(|_| {
+            IpcError::new(IpcErrorCode::Internal, "Failed to create project.", true)
+        })?;
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn rename_project(
+        &self,
+        project_id: &str,
+        new_label: &str,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let trimmed = new_label.trim();
+        if trimmed.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Project name cannot be empty.",
+                false,
+            ));
+        }
+        let ws_id = self.current_workspace();
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let affected = catalog.rename_project(project_id, trimmed).map_err(|_| {
+            IpcError::new(IpcErrorCode::Internal, "Failed to rename project.", true)
+        })?;
+        if affected == 0 {
+            return Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "Selected project does not exist.",
+                false,
+            ));
+        }
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn set_project_archived(
+        &self,
+        project_id: &str,
+        archived: bool,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let ws_id = self.current_workspace();
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let affected = catalog
+            .set_project_archived(project_id, archived)
+            .map_err(|_| {
+                IpcError::new(
+                    IpcErrorCode::Internal,
+                    "Failed to update project archive state.",
+                    true,
+                )
+            })?;
+        if affected == 0 {
+            return Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "Selected project does not exist.",
+                false,
+            ));
+        }
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn delete_project(&self, project_id: &str) -> Result<DashboardSnapshot, IpcError> {
+        let ws_id = self.current_workspace();
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let affected = catalog.delete_project(project_id).map_err(|_| {
+            IpcError::new(IpcErrorCode::Internal, "Failed to delete project.", true)
+        })?;
+        if affected == 0 {
+            return Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "Selected project does not exist.",
+                false,
+            ));
+        }
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn assign_item_to_project(
+        &self,
+        item_id: &str,
+        project_id: Option<&str>,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let ws_id = self.current_workspace();
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        let item_in_ws: i64 = catalog
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM local_item li
+                 JOIN root r ON r.id = li.root_id
+                 WHERE li.id = ?1 AND r.workspace_id = ?2 AND li.detached_at IS NULL",
+                rusqlite::params![item_id, &ws_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if item_in_ws == 0 {
+            return Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "Selected item does not belong to the active workspace.",
+                false,
+            ));
+        }
+        if let Some(pid) = project_id {
+            let proj_in_ws: i64 = catalog
+                .connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM project WHERE id = ?1 AND workspace_id = ?2",
+                    rusqlite::params![pid, &ws_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if proj_in_ws == 0 {
+                return Err(IpcError::new(
+                    IpcErrorCode::Missing,
+                    "Selected project does not belong to the active workspace.",
+                    false,
+                ));
+            }
+        }
+        catalog
+            .assign_local_item_to_project(item_id, project_id)
+            .map_err(|_| {
+                IpcError::new(
+                    IpcErrorCode::Internal,
+                    "Failed to assign item to project.",
+                    true,
+                )
+            })?;
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn create_tag(&self, label: &str) -> Result<DashboardSnapshot, IpcError> {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Tag name cannot be empty.",
+                false,
+            ));
+        }
+        let ws_id = self.current_workspace();
+        let catalog = self.catalog.lock().expect("catalog lock");
+        catalog.create_tag(&ws_id, trimmed).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Tag already exists or could not be created.",
+                false,
+            )
+        })?;
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn delete_tag(&self, tag_id: &str) -> Result<DashboardSnapshot, IpcError> {
+        let ws_id = self.current_workspace();
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let affected = catalog
+            .delete_tag(tag_id)
+            .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to delete tag.", true))?;
+        if affected == 0 {
+            return Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "Selected tag does not exist.",
+                false,
+            ));
+        }
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn toggle_item_tag(
+        &self,
+        item_id: &str,
+        tag_id: &str,
+        assigned: bool,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let ws_id = self.current_workspace();
+        let catalog = self.catalog.lock().expect("catalog lock");
+        catalog
+            .set_local_item_tag(tag_id, item_id, assigned)
+            .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to update tag.", true))?;
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn list_recent_actions(&self, limit: u32) -> Result<Vec<ActionJournalItem>, IpcError> {
+        let capped = limit.clamp(1, 200);
+        let catalog = self.catalog.lock().expect("catalog lock");
+        catalog.list_recent_actions_detailed(capped).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Internal,
+                "Failed to read operation journal.",
+                true,
+            )
+        })
+    }
+
+    pub fn backup_catalog(&self, dest_path: &str) -> Result<String, IpcError> {
+        let trimmed = dest_path.trim();
+        if trimmed.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Backup destination path cannot be empty.",
+                false,
+            ));
+        }
+        let dest = PathBuf::from(trimmed);
+        let catalog = self.catalog.lock().expect("catalog lock");
+        spidergit_storage::backup::online_backup(catalog.connection(), &dest).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Failed to write SQLite catalog backup.",
+                true,
+            )
+        })?;
+        spidergit_storage::backup::verify_database_file(&dest).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Corrupt,
+                "Backup was written but failed integrity verification.",
+                false,
+            )
+        })?;
+        Ok(dest.to_string_lossy().into_owned())
+    }
+
+    pub fn export_catalog_metadata(&self, dest_path: &str) -> Result<String, IpcError> {
+        let trimmed = dest_path.trim();
+        if trimmed.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Export destination path cannot be empty.",
+                false,
+            ));
+        }
+        let dest = PathBuf::from(trimmed);
+        let export = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            spidergit_storage::backup::export_metadata(&catalog).map_err(|_| {
+                IpcError::new(IpcErrorCode::Internal, "Failed to export metadata.", true)
+            })?
+        };
+        let json = serde_json::to_string_pretty(&export).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Internal,
+                "Failed to serialize metadata export.",
+                false,
+            )
+        })?;
+        std::fs::write(&dest, json).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Failed to write metadata export file.",
+                true,
+            )
+        })?;
+        Ok(dest.to_string_lossy().into_owned())
+    }
+
+    pub fn clear_disposable_caches(&self) -> Result<DashboardSnapshot, IpcError> {
+        let ws_id = self.current_workspace();
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        catalog.clear_disposable_caches().map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Internal,
+                "Failed to clear disposable caches.",
+                true,
+            )
+        })?;
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn list_checkout_refs(&self, item_id: &str) -> Result<CheckoutRefs, IpcError> {
+        let dir = self.checkout_dir_for(item_id)?;
+        let git = resolve_trusted_git(&dir, None).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Git executable was not found on PATH.",
+                false,
+            )
+        })?;
+        let cfg = RunConfig {
+            timeout: Duration::from_secs(10),
+            ..RunConfig::default()
+        };
+        let cancel = CancelToken::new();
+
+        let branch_args = vec![
+            "for-each-ref".to_string(),
+            "--format=%(HEAD)\t%(refname:short)\t%(upstream:short)".to_string(),
+            "refs/heads".to_string(),
+        ];
+        let branch_out = run_process_bounded(&git, &branch_args, &dir, &cfg, &cancel)
+            .map_err(|e| map_run_error("List branches", e))?;
+        let mut branches = Vec::new();
+        for line in String::from_utf8_lossy(&branch_out.stdout).lines() {
+            let mut parts = line.split('\t');
+            let head = parts.next().unwrap_or_default().trim();
+            let name = parts.next().unwrap_or_default().trim();
+            let upstream = parts.next().unwrap_or_default().trim();
+            if name.is_empty() {
+                continue;
+            }
+            branches.push(BranchSummary {
+                name: name.to_string(),
+                is_current: head == "*",
+                upstream: if upstream.is_empty() {
+                    None
+                } else {
+                    Some(upstream.to_string())
+                },
+            });
+        }
+
+        let stash_args = vec![
+            "stash".to_string(),
+            "list".to_string(),
+            "--format=%gd\t%gs".to_string(),
+        ];
+        let stash_out = run_process_bounded(&git, &stash_args, &dir, &cfg, &cancel)
+            .map_err(|e| map_run_error("List stashes", e))?;
+        let mut stashes = Vec::new();
+        for (idx, line) in String::from_utf8_lossy(&stash_out.stdout)
+            .lines()
+            .enumerate()
+        {
+            let mut parts = line.splitn(2, '\t');
+            let reference = parts.next().unwrap_or_default().trim();
+            let message = parts.next().unwrap_or_default().trim();
+            if reference.is_empty() {
+                continue;
+            }
+            stashes.push(StashSummary {
+                index: idx as u32,
+                reference: reference.to_string(),
+                message: message.to_string(),
+            });
+        }
+
+        Ok(CheckoutRefs { branches, stashes })
+    }
+
+    pub fn switch_branch(
+        &self,
+        item_id: &str,
+        branch_name: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let trimmed = validate_branch_name(branch_name)?;
+        let dir = self.checkout_dir_for(item_id)?;
+        let git = resolve_trusted_git(&dir, None).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Git executable was not found on PATH.",
+                false,
+            )
+        })?;
+        let cfg = RunConfig {
+            timeout: OperationClass::LocalMutation.default_timeout(),
+            ..RunConfig::default()
+        };
+        let args = vec!["switch".to_string(), "--".to_string(), trimmed.to_string()];
+        let out = run_process_bounded(&git, &args, &dir, &cfg, cancel)
+            .map_err(|e| map_run_error("Switch branch", e))?;
+        if out.exit_code != Some(0) {
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                if msg.is_empty() {
+                    "Failed to switch branch.".to_string()
+                } else {
+                    spidergit_domain::sanitize_safe_message(&msg)
+                },
+                false,
+            ));
+        }
+        self.refresh_single_item(item_id, scheduler, cancel)
+    }
+
+    pub fn create_branch(
+        &self,
+        item_id: &str,
+        branch_name: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let trimmed = validate_branch_name(branch_name)?;
+        let dir = self.checkout_dir_for(item_id)?;
+        let git = resolve_trusted_git(&dir, None).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Git executable was not found on PATH.",
+                false,
+            )
+        })?;
+        let cfg = RunConfig {
+            timeout: OperationClass::LocalMutation.default_timeout(),
+            ..RunConfig::default()
+        };
+        let args = vec!["switch".to_string(), "-c".to_string(), trimmed.to_string()];
+        let out = run_process_bounded(&git, &args, &dir, &cfg, cancel)
+            .map_err(|e| map_run_error("Create branch", e))?;
+        if out.exit_code != Some(0) {
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                if msg.is_empty() {
+                    "Failed to create branch.".to_string()
+                } else {
+                    spidergit_domain::sanitize_safe_message(&msg)
+                },
+                false,
+            ));
+        }
+        self.refresh_single_item(item_id, scheduler, cancel)
+    }
+
+    pub fn create_stash(
+        &self,
+        item_id: &str,
+        message: Option<&str>,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let dir = self.checkout_dir_for(item_id)?;
+        let git = resolve_trusted_git(&dir, None).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Git executable was not found on PATH.",
+                false,
+            )
+        })?;
+        let cfg = RunConfig {
+            timeout: OperationClass::LocalMutation.default_timeout(),
+            ..RunConfig::default()
+        };
+        let mut args = vec![
+            "stash".to_string(),
+            "push".to_string(),
+            "--include-untracked".to_string(),
+        ];
+        if let Some(msg) = message.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("-m".to_string());
+            args.push(msg.to_string());
+        }
+        let out = run_process_bounded(&git, &args, &dir, &cfg, cancel)
+            .map_err(|e| map_run_error("Create stash", e))?;
+        if out.exit_code != Some(0) {
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                if msg.is_empty() {
+                    "Failed to stash changes.".to_string()
+                } else {
+                    spidergit_domain::sanitize_safe_message(&msg)
+                },
+                false,
+            ));
+        }
+        self.refresh_single_item(item_id, scheduler, cancel)
+    }
+
+    pub fn apply_stash(
+        &self,
+        item_id: &str,
+        stash_ref: &str,
+        pop: bool,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let trimmed = stash_ref.trim();
+        let valid_ref = trimmed.starts_with("stash@{")
+            && trimmed.ends_with('}')
+            && trimmed[7..trimmed.len() - 1]
+                .chars()
+                .all(|c| c.is_ascii_digit())
+            && trimmed.len() > 8;
+        if !valid_ref {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Invalid stash reference.",
+                false,
+            ));
+        }
+        let dir = self.checkout_dir_for(item_id)?;
+        let git = resolve_trusted_git(&dir, None).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Git executable was not found on PATH.",
+                false,
+            )
+        })?;
+        let cfg = RunConfig {
+            timeout: OperationClass::LocalMutation.default_timeout(),
+            ..RunConfig::default()
+        };
+        let subcmd = if pop { "pop" } else { "apply" };
+        let args = vec!["stash".to_string(), subcmd.to_string(), trimmed.to_string()];
+        let out = run_process_bounded(&git, &args, &dir, &cfg, cancel)
+            .map_err(|e| map_run_error("Apply stash", e))?;
+        if out.exit_code != Some(0) {
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                if msg.is_empty() {
+                    format!("Failed to {subcmd} stash.")
+                } else {
+                    spidergit_domain::sanitize_safe_message(&msg)
+                },
+                false,
+            ));
+        }
+        self.refresh_single_item(item_id, scheduler, cancel)
+    }
+
+    fn refresh_single_item(
+        &self,
+        item_id: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let registry = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            build_target_registry(&catalog)?
+        };
+        let generation = self.next_generation();
+        let outcome = compute_refresh_outcome(scheduler, &registry, item_id, cancel);
+        let mut catalog = self.catalog.lock().expect("catalog lock");
+        persist_refresh_outcome(&mut catalog, item_id, generation, outcome);
+        let ws_id = self.current_workspace();
+        build_snapshot(&catalog, &ws_id)
     }
 
     pub fn connect_provider_account(
@@ -322,9 +1043,11 @@ impl LocalInventoryService {
         let ws_id = self.current_workspace();
         let root_id = register_root_checked(&catalog, &ws_id, &path, i64::from(depth)).map_err(
             |e| match e {
-                DiscoveryServiceError::OverlappingRoot => IpcError::new(
+                DiscoveryServiceError::OverlappingRoot(owner_ws) => IpcError::new(
                     IpcErrorCode::InvalidInput,
-                    "This folder overlaps an already registered root.",
+                    format!(
+                        "This folder overlaps a root already registered in workspace \"{owner_ws}\". Switch to that workspace or move the root in Workspaces."
+                    ),
                     false,
                 ),
                 DiscoveryServiceError::ScanFailed(msg) => {
@@ -343,7 +1066,18 @@ impl LocalInventoryService {
             max_depth: depth,
             ..ScanOptions::default()
         };
-        let _ = scan_and_persist_root(&catalog, &root_id, &path, &options, generation);
+        scan_and_persist_root(&catalog, &root_id, &path, &options, generation).map_err(
+            |e| match e {
+                DiscoveryServiceError::ScanFailed(msg) => {
+                    IpcError::new(IpcErrorCode::Unavailable, msg, true)
+                }
+                _ => IpcError::new(
+                    IpcErrorCode::Internal,
+                    "Failed to scan the registered root folder.",
+                    true,
+                ),
+            },
+        )?;
         build_snapshot(&catalog, &ws_id)
     }
 
@@ -394,8 +1128,39 @@ impl LocalInventoryService {
         scheduler: &OperationScheduler,
         cancel: &CancelToken,
     ) -> Result<DashboardSnapshot, IpcError> {
+        self.trust_root_and_scan_observed(root_id, scheduler, cancel, |_| {})
+    }
+
+    pub fn trust_root_and_scan_observed<F>(
+        &self,
+        root_id: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+        on_progress: F,
+    ) -> Result<DashboardSnapshot, IpcError>
+    where
+        F: Fn(SyncItemProgress) + Sync,
+    {
         let (registry, item_ids, generation) = {
             let catalog = self.catalog.lock().expect("catalog lock");
+            let generation = self.next_generation();
+            if let Ok((display_path, depth)) =
+                catalog.connection().query_row::<(String, i64), _, _>(
+                    "SELECT display_path, depth FROM root WHERE id = ?1 AND enabled = 1",
+                    [root_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+            {
+                let root_path = PathBuf::from(&display_path);
+                if root_path.is_dir() {
+                    let options = ScanOptions {
+                        max_depth: depth.max(0) as u32,
+                        ..ScanOptions::default()
+                    };
+                    let _ =
+                        scan_and_persist_root(&catalog, root_id, &root_path, &options, generation);
+                }
+            }
             catalog
                 .connection()
                 .execute(
@@ -412,16 +1177,42 @@ impl LocalInventoryService {
                 })?;
             let registry = build_target_registry(&catalog)?;
             let item_ids = list_trusted_checkout_ids(&catalog, Some(root_id), None)?;
-            (registry, item_ids, self.next_generation())
+            (registry, item_ids, generation)
         };
+
+        let total = item_ids.len() as u32;
+        let done = AtomicU32::new(0);
+        let on_progress_ref = &on_progress;
+        let done_ref = &done;
 
         std::thread::scope(|scope| {
             for id in item_ids {
                 let registry_ref = &registry;
                 scope.spawn(move || {
+                    on_progress_ref(SyncItemProgress {
+                        item_id: id.clone(),
+                        state: "checking",
+                        checked_at: None,
+                        completed: done_ref.load(Ordering::Relaxed),
+                        total,
+                    });
                     let outcome = compute_refresh_outcome(scheduler, registry_ref, &id, cancel);
+                    let state = match &outcome {
+                        Some(RefreshOutcome::Success { .. }) => "done",
+                        Some(RefreshOutcome::Error { .. }) => "error",
+                        None => "done",
+                    };
                     let mut catalog = self.catalog.lock().expect("catalog lock");
                     persist_refresh_outcome(&mut catalog, &id, generation, outcome);
+                    drop(catalog);
+                    let completed = done_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                    on_progress_ref(SyncItemProgress {
+                        item_id: id,
+                        state,
+                        checked_at: Some(format!("epoch:{}", epoch_secs())),
+                        completed,
+                        total,
+                    });
                 });
             }
         });
@@ -436,6 +1227,18 @@ impl LocalInventoryService {
         scheduler: &OperationScheduler,
         cancel: &CancelToken,
     ) -> Result<DashboardSnapshot, IpcError> {
+        self.refresh_all_observed(scheduler, cancel, |_| {})
+    }
+
+    pub fn refresh_all_observed<F>(
+        &self,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+        on_progress: F,
+    ) -> Result<DashboardSnapshot, IpcError>
+    where
+        F: Fn(SyncItemProgress) + Sync,
+    {
         let ws_id = self.current_workspace();
         let (registry, item_ids, generation) = {
             let catalog = self.catalog.lock().expect("catalog lock");
@@ -444,13 +1247,39 @@ impl LocalInventoryService {
             (registry, item_ids, self.next_generation())
         };
 
+        let total = item_ids.len() as u32;
+        let done = AtomicU32::new(0);
+        let on_progress_ref = &on_progress;
+        let done_ref = &done;
+
         std::thread::scope(|scope| {
             for id in item_ids {
                 let registry_ref = &registry;
                 scope.spawn(move || {
+                    on_progress_ref(SyncItemProgress {
+                        item_id: id.clone(),
+                        state: "checking",
+                        checked_at: None,
+                        completed: done_ref.load(Ordering::Relaxed),
+                        total,
+                    });
                     let outcome = compute_refresh_outcome(scheduler, registry_ref, &id, cancel);
+                    let state = match &outcome {
+                        Some(RefreshOutcome::Success { .. }) => "done",
+                        Some(RefreshOutcome::Error { .. }) => "error",
+                        None => "done",
+                    };
                     let mut catalog = self.catalog.lock().expect("catalog lock");
                     persist_refresh_outcome(&mut catalog, &id, generation, outcome);
+                    drop(catalog);
+                    let completed = done_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                    on_progress_ref(SyncItemProgress {
+                        item_id: id,
+                        state,
+                        checked_at: Some(format!("epoch:{}", epoch_secs())),
+                        completed,
+                        total,
+                    });
                 });
             }
         });
@@ -536,6 +1365,18 @@ impl LocalInventoryService {
         scheduler: &OperationScheduler,
         cancel: &CancelToken,
     ) -> Result<DashboardSnapshot, IpcError> {
+        self.fetch_all_observed(scheduler, cancel, |_| {})
+    }
+
+    pub fn fetch_all_observed<F>(
+        &self,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+        on_progress: F,
+    ) -> Result<DashboardSnapshot, IpcError>
+    where
+        F: Fn(SyncItemProgress) + Sync,
+    {
         let ws_id = self.current_workspace();
         let (registry, item_ids, generation) = {
             let catalog = self.catalog.lock().expect("catalog lock");
@@ -548,11 +1389,23 @@ impl LocalInventoryService {
             ..RunConfig::default()
         };
 
+        let total = item_ids.len() as u32;
+        let done = AtomicU32::new(0);
+        let on_progress_ref = &on_progress;
+        let done_ref = &done;
+
         std::thread::scope(|scope| {
             for id in item_ids {
                 let registry_ref = &registry;
                 let cfg_ref = &cfg;
                 scope.spawn(move || {
+                    on_progress_ref(SyncItemProgress {
+                        item_id: id.clone(),
+                        state: "checking",
+                        checked_at: None,
+                        completed: done_ref.load(Ordering::Relaxed),
+                        total,
+                    });
                     let lock_key = scheduler_lock_key(registry_ref, &id);
                     let _ = scheduler.run_action(OperationClass::Fetch, &lock_key, cancel, |c| {
                         run_git_operation(
@@ -566,8 +1419,22 @@ impl LocalInventoryService {
                         )
                     });
                     let outcome = compute_refresh_outcome(scheduler, registry_ref, &id, cancel);
+                    let state = match &outcome {
+                        Some(RefreshOutcome::Success { .. }) => "done",
+                        Some(RefreshOutcome::Error { .. }) => "error",
+                        None => "done",
+                    };
                     let mut catalog = self.catalog.lock().expect("catalog lock");
                     persist_refresh_outcome(&mut catalog, &id, generation, outcome);
+                    drop(catalog);
+                    let completed = done_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                    on_progress_ref(SyncItemProgress {
+                        item_id: id,
+                        state,
+                        checked_at: Some(format!("epoch:{}", epoch_secs())),
+                        completed,
+                        total,
+                    });
                 });
             }
         });
@@ -1450,7 +2317,8 @@ impl LocalInventoryService {
 
         let argv = build_launcher_argv(&template, &dir)
             .map_err(|msg| IpcError::new(IpcErrorCode::InvalidInput, msg.to_string(), false))?;
-        let mut cmd = std::process::Command::new(&argv[0]);
+        let program = resolve_launcher_program(&argv[0]);
+        let mut cmd = std::process::Command::new(&program);
         cmd.args(&argv[1..]);
         cmd.spawn().map_err(|_| {
             IpcError::new(
@@ -1556,7 +2424,8 @@ impl LocalInventoryService {
         let template = self.launcher_template("launcher.ide.goto")?;
         let argv = build_launcher_goto_argv(&template, &dir, &file, line_number)
             .map_err(|msg| IpcError::new(IpcErrorCode::InvalidInput, msg.to_string(), false))?;
-        let mut cmd = std::process::Command::new(&argv[0]);
+        let program = resolve_launcher_program(&argv[0]);
+        let mut cmd = std::process::Command::new(&program);
         cmd.args(&argv[1..]);
         cmd.spawn().map_err(|_| {
             IpcError::new(
@@ -1627,16 +2496,32 @@ impl LocalInventoryService {
 }
 
 fn ensure_default_workspace(catalog: &Catalog) -> Result<String, IpcError> {
+    if let Ok(Some(saved_id)) = catalog.get_setting(ACTIVE_WORKSPACE_SETTING_KEY) {
+        let exists: i64 = catalog
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM workspace WHERE id = ?1",
+                [&saved_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if exists > 0 {
+            return Ok(saved_id);
+        }
+    }
     if let Ok(id) = catalog.connection().query_row::<String, _, _>(
-        "SELECT id FROM workspace LIMIT 1",
+        "SELECT id FROM workspace ORDER BY created_at ASC LIMIT 1",
         [],
         |row| row.get(0),
     ) {
+        let _ = catalog.set_setting(ACTIVE_WORKSPACE_SETTING_KEY, &id);
         return Ok(id);
     }
-    catalog
+    let id = catalog
         .create_workspace("Local Workspace", None)
-        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to create workspace.", false))
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to create workspace.", false))?;
+    let _ = catalog.set_setting(ACTIVE_WORKSPACE_SETTING_KEY, &id);
+    Ok(id)
 }
 
 pub(crate) fn list_trusted_checkout_ids(
@@ -2267,7 +3152,11 @@ pub(crate) fn build_snapshot(
     let mut ws_stmt = conn
         .prepare(
             "SELECT w.id, w.label, w.identity_ref,
-                    (SELECT COUNT(*) FROM root r WHERE r.workspace_id = w.id AND r.enabled = 1)
+                    (SELECT COUNT(*) FROM root r WHERE r.workspace_id = w.id AND r.enabled = 1),
+                    (SELECT COUNT(*) FROM local_item li
+                     JOIN root r ON r.id = li.root_id
+                     WHERE r.workspace_id = w.id AND r.enabled = 1 AND li.detached_at IS NULL),
+                    (SELECT COUNT(*) FROM project p WHERE p.workspace_id = w.id)
              FROM workspace w
              ORDER BY w.created_at ASC",
         )
@@ -2279,11 +3168,33 @@ pub(crate) fn build_snapshot(
                 label: row.get(1)?,
                 identity_ref: row.get(2)?,
                 root_count: row.get::<_, i64>(3)?.max(0) as u32,
+                item_count: row.get::<_, i64>(4)?.max(0) as u32,
+                project_count: row.get::<_, i64>(5)?.max(0) as u32,
             })
         })
         .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query workspaces.", true))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to read workspaces.", true))?;
+
+    let projects = catalog
+        .list_projects(active_ws_id)
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query projects.", true))?
+        .into_iter()
+        .map(|(record, item_count)| ProjectSummary {
+            id: record.id,
+            workspace_id: record.workspace_id,
+            label: record.label,
+            archived: record.archived_at.is_some(),
+            item_count,
+        })
+        .collect::<Vec<_>>();
+
+    let tags = catalog
+        .list_tags(active_ws_id)
+        .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query tags.", true))?;
+    let mut item_tags_map = catalog
+        .list_workspace_item_tags(active_ws_id)
+        .unwrap_or_default();
 
     let mut acc_stmt = conn
         .prepare(
@@ -2306,7 +3217,7 @@ pub(crate) fn build_snapshot(
 
     let mut root_stmt = conn
         .prepare(
-            "SELECT r.id, r.display_path, r.depth,
+            "SELECT r.id, r.workspace_id, r.display_path, r.depth,
                     (SELECT COUNT(*) FROM local_item li WHERE li.root_id = r.id AND li.detached_at IS NULL)
              FROM root r
              WHERE r.workspace_id = ?1 AND r.enabled = 1
@@ -2317,9 +3228,10 @@ pub(crate) fn build_snapshot(
         .query_map([active_ws_id], |row| {
             Ok(RootSummary {
                 id: row.get(0)?,
-                display_path: row.get(1)?,
-                depth: row.get::<_, i64>(2)?.max(0) as u32,
-                item_count: row.get::<_, i64>(3)?.max(0) as u32,
+                workspace_id: row.get(1)?,
+                display_path: row.get(2)?,
+                depth: row.get::<_, i64>(3)?.max(0) as u32,
+                item_count: row.get::<_, i64>(4)?.max(0) as u32,
             })
         })
         .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query roots.", true))?
@@ -2328,7 +3240,7 @@ pub(crate) fn build_snapshot(
 
     let mut row_stmt = conn
         .prepare(
-            "SELECT li.id, li.root_id, li.display_path, li.kind, li.trust,
+            "SELECT li.id, li.root_id, li.project_id, li.display_path, li.kind, li.trust,
                     o.status_json, o.scanned_at, o.last_error_message,
                     a.note, COALESCE(a.pinned, 0)
              FROM local_item li
@@ -2350,28 +3262,29 @@ pub(crate) fn build_snapshot(
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
-                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(5)?,
                 row.get::<_, Option<String>>(6)?,
                 row.get::<_, Option<String>>(7)?,
                 row.get::<_, Option<String>>(8)?,
-                row.get::<_, i64>(9)? != 0,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, i64>(10)? != 0,
             ))
         })
         .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query inventory.", true))?;
 
     for item in mapped.flatten() {
-        let kind = parse_kind(&item.3);
-        let trust = parse_trust(&item.4);
+        let kind = parse_kind(&item.4);
+        let trust = parse_trust(&item.5);
         let (status, last_commit_author, last_commit_subject, last_commit_epoch) =
-            parse_observation_json(item.5.as_deref());
-        let name = Path::new(&item.2)
+            parse_observation_json(item.6.as_deref());
+        let name = Path::new(&item.3)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| item.2.clone());
-        let needs_attention = is_needs_attention(status.as_ref(), item.7.as_deref());
+            .unwrap_or_else(|| item.3.clone());
+        let needs_attention = is_needs_attention(status.as_ref(), item.8.as_deref());
 
         if kind == LocalItemKind::Checkout {
             total_checkouts += 1;
@@ -2382,15 +3295,18 @@ pub(crate) fn build_snapshot(
             needs_attention_count += 1;
         }
 
-        let dir_path = Path::new(&item.2);
+        let dir_path = Path::new(&item.3);
         let meta = inspect_project_metadata(dir_path, last_commit_epoch);
         let remote_web_url = extract_origin_web_url(dir_path);
 
+        let tag_ids = item_tags_map.remove(&item.0).unwrap_or_default();
         rows.push(InventoryRow {
             id: item.0,
             root_id: item.1,
+            project_id: item.2,
+            tag_ids,
             name,
-            display_path: item.2,
+            display_path: item.3,
             kind,
             trust,
             status,
@@ -2398,11 +3314,11 @@ pub(crate) fn build_snapshot(
             last_commit_subject,
             last_commit_epoch,
             remote_web_url,
-            scanned_at: item.6,
-            last_error: item.7,
+            scanned_at: item.7,
+            last_error: item.8,
             needs_attention,
-            note: item.8,
-            pinned: item.9,
+            note: item.9,
+            pinned: item.10,
             version: meta.version,
             description: meta.description,
             category: meta.category,
@@ -2415,6 +3331,8 @@ pub(crate) fn build_snapshot(
     Ok(DashboardSnapshot {
         active_workspace_id: active_ws_id.to_string(),
         workspaces,
+        projects,
+        tags,
         accounts,
         roots,
         rows,
@@ -4321,6 +5239,176 @@ mod tests {
         assert_eq!(
             String::from_utf8_lossy(&upstream_after.stdout).trim(),
             "origin/main"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn workspace_crud_persistence_root_move_and_project_grouping() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("spidergit-ws-mgmt-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&base).expect("create temp dir");
+        let db_path = base.join("catalog.sqlite");
+
+        let (default_ws_id, work_ws_id) = {
+            let service = LocalInventoryService::open(&db_path).expect("open db");
+            let initial = service.get_snapshot().expect("initial snapshot");
+            assert_eq!(initial.workspaces.len(), 1);
+            let default_ws = initial.active_workspace_id.clone();
+
+            // Cannot delete the last remaining workspace
+            let err = service
+                .delete_workspace(&default_ws)
+                .expect_err("last workspace cannot be deleted");
+            assert_eq!(err.code, IpcErrorCode::InvalidInput);
+
+            // Create a second workspace (auto-switches & persists)
+            let after_create = service
+                .create_workspace("Work", Some("Dev <dev@work.example>"))
+                .expect("create work");
+            assert_eq!(after_create.workspaces.len(), 2);
+            let work_ws = after_create.active_workspace_id.clone();
+            assert_ne!(work_ws, default_ws);
+
+            // Update workspace name and identity
+            let after_update = service
+                .update_workspace(&work_ws, "Client Work", Some("Client <me@client.example>"))
+                .expect("update work");
+            let updated_ws = after_update
+                .workspaces
+                .iter()
+                .find(|w| w.id == work_ws)
+                .expect("work ws present");
+            assert_eq!(updated_ws.label, "Client Work");
+            assert_eq!(
+                updated_ws.identity_ref.as_deref(),
+                Some("Client <me@client.example>")
+            );
+
+            (default_ws, work_ws)
+        };
+
+        // Reopen service from disk: active workspace must persist across restart!
+        let service = LocalInventoryService::open(&db_path).expect("reopen db");
+        let reopened = service.get_snapshot().expect("reopened snapshot");
+        assert_eq!(reopened.active_workspace_id, work_ws_id);
+
+        // Register a root and item in Work workspace, then assign to a project
+        let (root_id, item_id) = {
+            let catalog = service.catalog.lock().expect("lock");
+            let root_id = catalog
+                .register_root(&work_ws_id, "c:/work", "C:\\Work", "vol-1", 2)
+                .expect("register root");
+            let item_id = catalog
+                .upsert_local_item(
+                    &root_id,
+                    None,
+                    "C:\\Work\\app",
+                    "c:/work/app",
+                    Some("c:/work/app/.git"),
+                    LocalItemKind::Checkout,
+                    TrustState::Trusted,
+                    1,
+                )
+                .expect("insert item");
+            (root_id, item_id)
+        };
+
+        // Project CRUD & assignment
+        let snap = service
+            .create_project("Core Platform")
+            .expect("create proj");
+        assert_eq!(snap.projects.len(), 1);
+        let proj_id = snap.projects[0].id.clone();
+
+        let snap = service
+            .assign_item_to_project(&item_id, Some(&proj_id))
+            .expect("assign item");
+        assert_eq!(snap.projects[0].item_count, 1);
+        assert_eq!(snap.rows[0].project_id.as_deref(), Some(proj_id.as_str()));
+
+        let snap = service
+            .rename_project(&proj_id, "Flagship Platform")
+            .expect("rename proj");
+        assert_eq!(snap.projects[0].label, "Flagship Platform");
+
+        let snap = service
+            .set_project_archived(&proj_id, true)
+            .expect("archive proj");
+        assert!(snap.projects[0].archived);
+
+        let snap = service
+            .set_project_archived(&proj_id, false)
+            .expect("restore proj");
+        assert!(!snap.projects[0].archived);
+
+        // Move root to default workspace
+        let snap = service
+            .move_root_to_workspace(&root_id, &default_ws_id)
+            .expect("move root");
+        assert!(snap.roots.is_empty());
+        assert!(snap.rows.is_empty());
+
+        let snap = service
+            .switch_workspace(&default_ws_id)
+            .expect("switch to default");
+        assert_eq!(snap.roots.len(), 1);
+        assert_eq!(snap.roots[0].workspace_id, default_ws_id);
+        assert_eq!(snap.rows.len(), 1);
+        assert_eq!(snap.rows[0].project_id, None);
+
+        // Switch back to work_ws and delete it: should fall back to default_ws
+        service.switch_workspace(&work_ws_id).expect("switch back");
+        let after_delete = service
+            .delete_workspace(&work_ws_id)
+            .expect("delete work_ws");
+        assert_eq!(after_delete.workspaces.len(), 1);
+        assert_eq!(after_delete.active_workspace_id, default_ws_id);
+
+        drop(service);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reregistering_detached_root_in_another_workspace_reattaches_all_items() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "spidergit-reregister-root-{}-{unique}",
+            std::process::id()
+        ));
+        let repo_a = base.join("projects").join("repo-a");
+        let repo_b = base.join("projects").join("repo-b");
+        std::fs::create_dir_all(repo_a.join(".git")).expect("repo-a");
+        std::fs::create_dir_all(repo_b.join(".git")).expect("repo-b");
+        let projects_dir = base.join("projects");
+
+        let service = LocalInventoryService::open_in_memory().expect("open");
+        let snap1 = service
+            .register_and_scan_root(&projects_dir.to_string_lossy(), 3)
+            .expect("register in ws1");
+        assert_eq!(snap1.rows.len(), 2);
+        let root_id = snap1.roots[0].id.clone();
+
+        // Detach from workspace 1, create workspace 2, and register the same folder there.
+        service.detach_root(&root_id).expect("detach");
+        service
+            .create_workspace("FairDirection", None)
+            .expect("create ws2");
+        let snap2 = service
+            .register_and_scan_root(&projects_dir.to_string_lossy(), 3)
+            .expect("re-register in ws2");
+        assert_eq!(
+            snap2.rows.len(),
+            2,
+            "re-registering a previously detached root in a new workspace must re-attach its items"
         );
 
         let _ = std::fs::remove_dir_all(&base);

@@ -5,7 +5,7 @@ use std::path::Path;
 
 #[derive(Debug)]
 pub enum DiscoveryServiceError {
-    OverlappingRoot,
+    OverlappingRoot(String),
     ScanFailed(String),
     Storage(StorageError),
 }
@@ -34,16 +34,24 @@ pub fn register_root_checked(
 
     let mut stmt = catalog
         .connection()
-        .prepare("SELECT canonical_path FROM root WHERE enabled = 1")
+        .prepare(
+            "SELECT r.canonical_path, w.label
+             FROM root r
+             JOIN workspace w ON w.id = r.workspace_id
+             WHERE r.enabled = 1",
+        )
         .map_err(StorageError::from)?;
-    let existing: Vec<String> = stmt
-        .query_map([], |row| row.get(0))
+    let existing: Vec<(String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(StorageError::from)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(StorageError::from)?;
 
-    if existing.iter().any(|ex| paths_overlap(ex, &canonical_key)) {
-        return Err(DiscoveryServiceError::OverlappingRoot);
+    if let Some((_, ws_label)) = existing
+        .iter()
+        .find(|(ex, _)| paths_overlap(ex, &canonical_key))
+    {
+        return Err(DiscoveryServiceError::OverlappingRoot(ws_label.clone()));
     }
 
     let root_id =
@@ -110,7 +118,7 @@ mod tests {
         let overlap = register_root_checked(&catalog, &ws, &sub, 3);
         assert!(matches!(
             overlap,
-            Err(DiscoveryServiceError::OverlappingRoot)
+            Err(DiscoveryServiceError::OverlappingRoot(_))
         ));
 
         // Scan persists the nested checkout.

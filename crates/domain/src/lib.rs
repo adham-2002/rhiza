@@ -28,8 +28,9 @@ pub use clone_preview::{
 };
 pub use commit_review::CommitPreview;
 pub use dashboard::{
-    DashboardSnapshot, InventoryRow, ProviderAccountIdentity, ProviderAccountSummary, RootSummary,
-    WorkspaceSummary,
+    ActionJournalItem, BranchSummary, CheckoutRefs, DashboardSnapshot, InventoryRow,
+    ProjectSummary, ProviderAccountIdentity, ProviderAccountSummary, RootSummary, StashSummary,
+    TagSummary, WorkspaceSummary,
 };
 pub use discovery::{
     DEFAULT_EXCLUSIONS, DEFAULT_SCAN_DEPTH, DiscoveredEntry, DiscoveryIssue, DiscoveryReport,
@@ -115,6 +116,12 @@ mod ts_binding_tests {
         assert_binding_matches::<TrustState>("TrustState.ts");
         assert_binding_matches::<ProviderKind>("ProviderKind.ts");
         assert_binding_matches::<WorkspaceSummary>("WorkspaceSummary.ts");
+        assert_binding_matches::<ProjectSummary>("ProjectSummary.ts");
+        assert_binding_matches::<TagSummary>("TagSummary.ts");
+        assert_binding_matches::<ActionJournalItem>("ActionJournalItem.ts");
+        assert_binding_matches::<BranchSummary>("BranchSummary.ts");
+        assert_binding_matches::<StashSummary>("StashSummary.ts");
+        assert_binding_matches::<CheckoutRefs>("CheckoutRefs.ts");
         assert_binding_matches::<ProviderAccountSummary>("ProviderAccountSummary.ts");
         assert_binding_matches::<ProviderAccountIdentity>("ProviderAccountIdentity.ts");
         assert_binding_matches::<RootSummary>("RootSummary.ts");

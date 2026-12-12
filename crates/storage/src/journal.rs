@@ -158,6 +158,30 @@ impl Catalog {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+
+    pub fn list_recent_actions_detailed(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<spidergit_domain::ActionJournalItem>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, operation, state, started_at, finished_at, error_code, redacted_summary
+             FROM action ORDER BY started_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map([limit], |row| {
+                Ok(spidergit_domain::ActionJournalItem {
+                    id: row.get(0)?,
+                    operation: row.get(1)?,
+                    state: row.get(2)?,
+                    started_at: row.get(3)?,
+                    finished_at: row.get(4)?,
+                    error_code: row.get(5)?,
+                    redacted_summary: row.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
 }
 
 #[cfg(test)]

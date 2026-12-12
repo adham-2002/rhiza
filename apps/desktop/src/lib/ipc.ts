@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import type { ActionJournalItem } from "./bindings/ActionJournalItem";
+import type { CheckoutRefs } from "./bindings/CheckoutRefs";
 import type { BatchExecutionReport } from "./bindings/BatchExecutionReport";
 import type { BatchProgress } from "./bindings/BatchProgress";
 import type { BulkMetadataPatch } from "./bindings/BulkMetadataPatch";
@@ -65,6 +67,12 @@ export type { SearchMatch } from "./bindings/SearchMatch";
 export type { SearchResults } from "./bindings/SearchResults";
 export type { StatusFileEntry } from "./bindings/StatusFileEntry";
 export type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
+export type { ActionJournalItem } from "./bindings/ActionJournalItem";
+export type { BranchSummary } from "./bindings/BranchSummary";
+export type { CheckoutRefs } from "./bindings/CheckoutRefs";
+export type { ProjectSummary } from "./bindings/ProjectSummary";
+export type { StashSummary } from "./bindings/StashSummary";
+export type { TagSummary } from "./bindings/TagSummary";
 export type { WorkspaceSummary } from "./bindings/WorkspaceSummary";
 
 export const HEALTH_SCHEMA_VERSION = 1 as const;
@@ -268,6 +276,114 @@ export function createWorkspace(label: string, identityRef?: string): Promise<Da
 
 export function switchWorkspace(workspaceId: string): Promise<DashboardSnapshot> {
   return invokeTyped<DashboardSnapshot>("switch_workspace", { workspaceId });
+}
+
+export function updateWorkspace(
+  workspaceId: string,
+  label: string,
+  identityRef?: string,
+): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("update_workspace", {
+    workspaceId,
+    label,
+    identityRef: identityRef ?? null,
+  });
+}
+
+export function deleteWorkspace(workspaceId: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("delete_workspace", { workspaceId });
+}
+
+export function moveRootToWorkspace(
+  rootId: string,
+  targetWorkspaceId: string,
+): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("move_root_to_workspace", {
+    rootId,
+    targetWorkspaceId,
+  });
+}
+
+export function createProject(label: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("create_project", { label });
+}
+
+export function renameProject(projectId: string, newLabel: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("rename_project", { projectId, newLabel });
+}
+
+export function setProjectArchived(
+  projectId: string,
+  archived: boolean,
+): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("set_project_archived", { projectId, archived });
+}
+
+export function deleteProject(projectId: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("delete_project", { projectId });
+}
+
+export function assignItemToProject(
+  itemId: string,
+  projectId: string | null,
+): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("assign_item_to_project", { itemId, projectId });
+}
+
+export function createTag(label: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("create_tag", { label });
+}
+
+export function deleteTag(tagId: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("delete_tag", { tagId });
+}
+
+export function toggleItemTag(
+  itemId: string,
+  tagId: string,
+  assigned: boolean,
+): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("toggle_item_tag", { itemId, tagId, assigned });
+}
+
+export function listRecentActions(limit = 50): Promise<ActionJournalItem[]> {
+  return invokeTyped<ActionJournalItem[]>("list_recent_actions", { limit });
+}
+
+export function backupCatalog(destPath: string): Promise<string> {
+  return invokeTyped<string>("backup_catalog", { destPath });
+}
+
+export function exportCatalogMetadata(destPath: string): Promise<string> {
+  return invokeTyped<string>("export_catalog_metadata", { destPath });
+}
+
+export function clearDisposableCaches(): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("clear_disposable_caches");
+}
+
+export function listCheckoutRefs(itemId: string): Promise<CheckoutRefs> {
+  return invokeTyped<CheckoutRefs>("list_checkout_refs", { itemId });
+}
+
+export function switchBranch(itemId: string, branchName: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("switch_branch", { itemId, branchName });
+}
+
+export function createBranch(itemId: string, branchName: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("create_branch", { itemId, branchName });
+}
+
+export function createStash(itemId: string, message?: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("create_stash", { itemId, message: message ?? null });
+}
+
+export function applyStash(
+  itemId: string,
+  stashRef: string,
+  pop: boolean,
+): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("apply_stash", { itemId, stashRef, pop });
 }
 
 export function connectProviderAccount(
@@ -496,6 +612,25 @@ export function onSearchCheckout(
   return listen<SearchCheckoutEvent>("search://checkout", (event) => handler(event.payload));
 }
 
+export interface SyncProgressEvent {
+  readonly itemId: string;
+  readonly state: "checking" | "done" | "error";
+  readonly checkedAt: string | null;
+  readonly completed: number;
+  readonly total: number;
+}
+
+/** Subscribes to live per-repository check progress emitted during refresh/fetch/trust scans. */
+export function onSyncProgress(handler: (payload: SyncProgressEvent) => void): Promise<() => void> {
+  try {
+    return listen<SyncProgressEvent>("sync://progress", (event) => handler(event.payload)).catch(
+      () => () => {},
+    );
+  } catch {
+    return Promise.resolve(() => {});
+  }
+}
+
 export type LocalLauncher = "vscode" | "terminal" | "explorer" | "remote";
 
 export function openInLauncher(itemId: string, launcher: LocalLauncher): Promise<void> {
@@ -541,6 +676,23 @@ export async function pickFolder(): Promise<string | null> {
       directory: true,
       multiple: false,
       title: "Select Project Root Folder",
+    });
+    return typeof selected === "string" ? selected : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function pickSaveFile(
+  title: string,
+  defaultPath: string,
+  extension: string,
+): Promise<string | null> {
+  try {
+    const selected = await save({
+      title,
+      defaultPath,
+      filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
     });
     return typeof selected === "string" ? selected : null;
   } catch {

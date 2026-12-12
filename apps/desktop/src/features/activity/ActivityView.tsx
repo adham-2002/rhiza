@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Activity, Check, Cloud, Download, Monitor, RefreshCw } from "lucide-react";
 import { getWeeklyActivityReport, type InventoryRow } from "../../lib/ipc.ts";
+import { OperationJournalPanel } from "./OperationJournalPanel.tsx";
 
 const CHART_COLORS = [
   "var(--sg-info)",
@@ -716,6 +717,8 @@ export function ActivityView({
           </div>
         </div>
       </div>
+
+      <OperationJournalPanel />
     </div>
   );
 }

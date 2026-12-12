@@ -20,6 +20,7 @@ export type NavSection =
   | "local"
   | "hidden"
   | "folders"
+  | "workspaces"
   | "providers"
   | "mcp"
   | "settings";
@@ -27,7 +28,7 @@ export type ViewMode = "table" | "grid" | "compact";
 export type StatusFilter = "all" | "dirty" | "ahead" | "behind" | "stashes" | "issues";
 
 export type SortField = "name" | "branch" | "status";
-export type InspectorTab = "overview" | "changes" | "history" | "remotes" | "notes";
+export type InspectorTab = "overview" | "branches" | "changes" | "history" | "remotes" | "notes";
 
 function loadSavedThemeId(): string {
   try {
@@ -76,6 +77,8 @@ interface DashboardUiState {
   viewMode: ViewMode;
   themeId: string;
   selectedGroup: string;
+  selectedProjectId: string;
+  selectedTagId: string;
   statusFilter: StatusFilter;
   onlyChangedOrSync: boolean;
   searchQuery: string;
@@ -90,6 +93,8 @@ interface DashboardUiState {
   toggleTheme: () => void;
   setThemeId: (id: string) => void;
   setSelectedGroup: (group: string) => void;
+  setSelectedProjectId: (projectId: string) => void;
+  setSelectedTagId: (tagId: string) => void;
   setStatusFilter: (filter: StatusFilter) => void;
   setOnlyChangedOrSync: (val: boolean) => void;
   setSearchQuery: (q: string) => void;
@@ -106,6 +111,8 @@ const INITIAL_STATE = {
   viewMode: loadSavedView(),
   themeId: loadSavedThemeId(),
   selectedGroup: "all",
+  selectedProjectId: "all",
+  selectedTagId: "all",
   statusFilter: "all" as StatusFilter,
   onlyChangedOrSync: false,
   searchQuery: "",
@@ -150,6 +157,8 @@ export const useDashboardStore = create<DashboardUiState>((set) => ({
       return { themeId: next };
     }),
   setSelectedGroup: (selectedGroup) => set({ selectedGroup }),
+  setSelectedProjectId: (selectedProjectId) => set({ selectedProjectId }),
+  setSelectedTagId: (selectedTagId) => set({ selectedTagId }),
   setStatusFilter: (statusFilter) => set({ statusFilter }),
   setOnlyChangedOrSync: (onlyChangedOrSync) => set({ onlyChangedOrSync }),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
@@ -184,6 +193,8 @@ export const useDashboardStore = create<DashboardUiState>((set) => ({
       viewMode: "grid",
       themeId: DEFAULT_THEME_ID,
       selectedGroup: "all",
+      selectedProjectId: "all",
+      selectedTagId: "all",
       statusFilter: "all",
       hiddenIds: [],
     }),

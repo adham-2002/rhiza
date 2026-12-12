@@ -32,6 +32,7 @@ import {
   HardDrive,
   History,
   Home,
+  Layers,
   LayoutGrid,
   LayoutList,
   Monitor,
@@ -57,12 +58,18 @@ import {
 import {
   setWindowBackdrop,
   setWindowCaption,
+  assignItemToProject,
   cancelJob,
   checkHealth,
   cloneRepository,
   confirmCommit,
   connectProviderAccount,
+  createProject,
+  createTag,
   createWorkspace,
+  deleteProject,
+  deleteTag,
+  deleteWorkspace,
   detachRoot,
   disconnectProviderAccount,
   getProviderAccountIdentity,
@@ -76,7 +83,9 @@ import {
   getCheckoutDetail,
   getDashboardSnapshot,
   initializePlainFolder,
+  moveRootToWorkspace,
   normalizeIpcError,
+  onSyncProgress,
   openInLauncher,
   openSearchResult,
   pickImageFile,
@@ -88,11 +97,15 @@ import {
   pushCurrentBranch,
   refreshAllCheckouts,
   registerAndScanRoot,
+  renameProject,
   saveAppearanceBackground,
   saveItemAnnotation,
+  setProjectArchived,
   switchWorkspace,
+  toggleItemTag,
   trustItemAndScan,
   trustRootAndScan,
+  updateWorkspace,
   type AppearanceBackground,
   type BackgroundSource,
   type BatchExecutionReport,
@@ -105,8 +118,12 @@ import {
   type IpcError,
   type LocalLauncher,
   type ManifestKind,
+  type SyncProgressEvent,
 } from "./lib/ipc.ts";
 import { useDashboardStore } from "./lib/store.ts";
+import { WorkspacesView } from "./features/workspaces/WorkspacesView.tsx";
+import { DataRecoveryPanel } from "./features/settings/DataRecoveryPanel.tsx";
+import { BranchesStashesPanel } from "./features/inspector/BranchesStashesPanel.tsx";
 import { StripVariantProbe, stripVariant } from "./features/dashboard/StripVariants.tsx";
 import { applyTheme, captionBaseColor, captionTextColor, getTheme } from "./lib/themes.ts";
 import { ThemePicker } from "./features/settings/ThemePicker.tsx";
@@ -176,6 +193,8 @@ function isDashboardSnapshot(value: unknown): value is DashboardSnapshot {
 const EMPTY_SNAPSHOT: DashboardSnapshot = {
   activeWorkspaceId: "",
   workspaces: [],
+  projects: [],
+  tags: [],
   accounts: [],
   roots: [],
   rows: [],
@@ -600,6 +619,12 @@ function AppContent({
   });
   const [health, setHealth] = useState<HealthState>({ kind: "loading" });
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [syncProgress, setSyncProgress] = useState<{ completed: number; total: number } | null>(
+    null,
+  );
+  const [itemSyncStates, setItemSyncStates] = useState<
+    Record<string, { state: "checking" | "done" | "error"; checkedAt: string | null }>
+  >({});
   const [actionError, setActionError] = useState<IpcError | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [detail, setDetail] = useState<CheckoutDetail | null>(null);
@@ -624,6 +649,7 @@ function AppContent({
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
   const [newWsName, setNewWsName] = useState("");
   const [newWsEmail, setNewWsEmail] = useState("");
+  const [newTagDraft, setNewTagDraft] = useState("");
 
   // Provider connect form state
   const [provKind, setProvKind] = useState<"github" | "gitlab">("github");
@@ -675,6 +701,8 @@ function AppContent({
     viewMode,
     themeId,
     selectedGroup,
+    selectedProjectId,
+    selectedTagId,
     statusFilter,
     onlyChangedOrSync,
     searchQuery,
@@ -689,6 +717,8 @@ function AppContent({
     toggleTheme,
     setThemeId,
     setSelectedGroup,
+    setSelectedProjectId,
+    setSelectedTagId,
     setStatusFilter,
     setOnlyChangedOrSync,
     setSearchQuery,
@@ -909,8 +939,16 @@ function AppContent({
         label: "Local Workspace",
         identityRef: null,
         rootCount: snapshot.roots.length,
+        itemCount: snapshot.rows.length,
+        projectCount: snapshot.projects.length,
       },
-    [snapshot.workspaces, snapshot.activeWorkspaceId, snapshot.roots.length],
+    [
+      snapshot.workspaces,
+      snapshot.activeWorkspaceId,
+      snapshot.roots.length,
+      snapshot.rows.length,
+      snapshot.projects.length,
+    ],
   );
 
   const kpis = useMemo(() => {
@@ -987,6 +1025,14 @@ function AppContent({
       if (selectedGroup !== "all" && parentGroupName(row.displayPath) !== selectedGroup) {
         return false;
       }
+      if (selectedProjectId === "unassigned") {
+        if (row.projectId !== null) return false;
+      } else if (selectedProjectId !== "all" && row.projectId !== selectedProjectId) {
+        return false;
+      }
+      if (selectedTagId !== "all" && !row.tagIds.includes(selectedTagId)) {
+        return false;
+      }
       if (statusFilter === "dirty") {
         const s = row.status;
         if (!s || s.staged + s.unstaged + s.untrackedEntries === 0) return false;
@@ -1036,6 +1082,8 @@ function AppContent({
     snapshot.rows,
     activeNav,
     selectedGroup,
+    selectedProjectId,
+    selectedTagId,
     statusFilter,
     onlyChangedOrSync,
     searchQuery,
@@ -1130,6 +1178,26 @@ function AppContent({
     selectItem(row.id);
   };
 
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void onSyncProgress((payload: SyncProgressEvent) => {
+      if (disposed) return;
+      setSyncProgress({ completed: payload.completed, total: payload.total });
+      setItemSyncStates((prev) => ({
+        ...prev,
+        [payload.itemId]: { state: payload.state, checkedAt: payload.checkedAt },
+      }));
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   async function runMutation(
     label: string,
     fn: () => Promise<unknown>,
@@ -1164,7 +1232,17 @@ function AppContent({
       }
       return false;
     } finally {
-      if (mountedRef.current) setBusyAction(null);
+      if (mountedRef.current) {
+        setBusyAction(null);
+        setSyncProgress(null);
+        setItemSyncStates((prev) => {
+          const next: typeof prev = {};
+          for (const [id, entry] of Object.entries(prev)) {
+            if (entry.state !== "checking") next[id] = entry;
+          }
+          return next;
+        });
+      }
     }
   }
 
@@ -1423,6 +1501,18 @@ function AppContent({
                     Create &amp; switch
                   </button>
                 </form>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWsMenuOpen(false);
+                    setActiveNav("workspaces");
+                  }}
+                  className="sg-border sg-text-muted hover:sg-text-strong mt-2.5 flex w-full cursor-pointer items-center justify-center gap-1.5 border-t pt-2 text-[11px] font-medium transition"
+                >
+                  <Layers className="h-3 w-3" />
+                  Manage workspaces…
+                </button>
               </div>
             )}
           </div>
@@ -1557,6 +1647,24 @@ function AppContent({
               >
                 <Folder className="h-4 w-4 shrink-0" />
                 <span>Folders</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveNav("workspaces")}
+                className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-[13px] font-medium transition ${
+                  activeNav === "workspaces" ? "sg-nav-active" : "sg-nav-idle"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Layers className="h-4 w-4 shrink-0" />
+                  <span>Workspaces</span>
+                </span>
+                {snapshot.workspaces.length > 0 && (
+                  <span className="font-mono-tabular sg-text-faint text-[11px]">
+                    {snapshot.workspaces.length}
+                  </span>
+                )}
               </button>
 
               <button
@@ -1717,6 +1825,79 @@ function AppContent({
                 onOpenMatch={(itemId, path, lineNumber) =>
                   void handleOpenSearchResult(itemId, path, lineNumber)
                 }
+              />
+            ) : activeNav === "workspaces" ? (
+              <WorkspacesView
+                snapshot={snapshot}
+                busyAction={busyAction}
+                onCreateWorkspace={(label, identityRef) => {
+                  selectItem(null);
+                  void runMutation(
+                    "Creating workspace…",
+                    () => createWorkspace(label, identityRef),
+                    `Created and switched to ${label}.`,
+                  );
+                }}
+                onSwitchWorkspace={(workspaceId) => {
+                  selectItem(null);
+                  void runMutation("Switching…", () => switchWorkspace(workspaceId));
+                }}
+                onUpdateWorkspace={(workspaceId, label, identityRef) => {
+                  void runMutation(
+                    "Updating workspace…",
+                    () => updateWorkspace(workspaceId, label, identityRef),
+                    `Updated workspace ${label}.`,
+                  );
+                }}
+                onDeleteWorkspace={(workspaceId) => {
+                  selectItem(null);
+                  void runMutation(
+                    "Deleting workspace…",
+                    () => deleteWorkspace(workspaceId),
+                    "Workspace removed from catalog.",
+                  );
+                }}
+                onMoveRoot={(rootId, targetWorkspaceId) => {
+                  selectItem(null);
+                  void runMutation(
+                    "Moving root…",
+                    () => moveRootToWorkspace(rootId, targetWorkspaceId),
+                    "Root moved to target workspace.",
+                  );
+                }}
+                onCreateProject={(label) => {
+                  void runMutation(
+                    "Creating project…",
+                    () => createProject(label),
+                    `Created project ${label}.`,
+                  );
+                }}
+                onRenameProject={(projectId, newLabel) => {
+                  void runMutation(
+                    "Renaming project…",
+                    () => renameProject(projectId, newLabel),
+                    `Renamed project to ${newLabel}.`,
+                  );
+                }}
+                onSetProjectArchived={(projectId, archived) => {
+                  void runMutation(
+                    archived ? "Archiving project…" : "Restoring project…",
+                    () => setProjectArchived(projectId, archived),
+                    archived ? "Project archived." : "Project restored.",
+                  );
+                }}
+                onDeleteProject={(projectId) => {
+                  void runMutation(
+                    "Deleting project…",
+                    () => deleteProject(projectId),
+                    "Project deleted. Repositories were left intact.",
+                  );
+                }}
+                onAssignItemToProject={(itemId, projectId) => {
+                  void runMutation("Updating project assignment…", () =>
+                    assignItemToProject(itemId, projectId),
+                  );
+                }}
               />
             ) : activeNav === "providers" ? (
               <div className="mx-auto max-w-3xl space-y-5">
@@ -1906,7 +2087,9 @@ function AppContent({
                   onRegister={(draft) => {
                     void runMutation("Scanning…", () =>
                       registerAndScanRoot(draft.path, draft.depth),
-                    ).then(() => setActiveNav("all"));
+                    ).then((ok) => {
+                      if (ok) setActiveNav("all");
+                    });
                   }}
                 />
 
@@ -1975,6 +2158,12 @@ function AppContent({
                 </section>
 
                 <LauncherSettingsPanel />
+
+                <DataRecoveryPanel
+                  onSnapshotUpdated={(updated) => {
+                    queryClient.setQueryData(["dashboardSnapshot"], updated);
+                  }}
+                />
 
                 {snapshot.roots.length > 0 && (
                   <section className="rounded-lg border sg-border sg-card p-5">
@@ -2178,6 +2367,40 @@ function AppContent({
                     <span className="sg-text-muted">issues</span>
                   </button>
 
+                  {snapshot.projects.length > 0 && (
+                    <select
+                      aria-label="Filter by project"
+                      value={selectedProjectId}
+                      onChange={(e) => setSelectedProjectId(e.currentTarget.value)}
+                      className="sg-pill sg-pill-btn h-7 cursor-pointer rounded-full border px-2.5 text-xs font-medium focus:border-[var(--sg-accent)] focus:outline-none"
+                    >
+                      <option value="all">All projects</option>
+                      <option value="unassigned">Unassigned</option>
+                      {snapshot.projects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                          {p.archived ? " (archived)" : ""} ({p.itemCount})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {snapshot.tags.length > 0 && (
+                    <select
+                      aria-label="Filter by tag"
+                      value={selectedTagId}
+                      onChange={(e) => setSelectedTagId(e.currentTarget.value)}
+                      className="sg-pill sg-pill-btn h-7 cursor-pointer rounded-full border px-2.5 text-xs font-medium focus:border-[var(--sg-accent)] focus:outline-none"
+                    >
+                      <option value="all">All tags</option>
+                      {snapshot.tags.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          #{t.label} ({t.itemCount})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
                   {availableGroups.length > 0 && (
                     <>
                       <span className="sg-border mx-1 h-4 border-l" aria-hidden="true" />
@@ -2210,7 +2433,11 @@ function AppContent({
                       className="sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:opacity-60"
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${busyAction ? "animate-spin" : ""}`} />
-                      {busyAction ?? "Refresh"}
+                      {busyAction
+                        ? syncProgress && syncProgress.total > 0
+                          ? `${busyAction} ${syncProgress.completed}/${syncProgress.total}`
+                          : busyAction
+                        : "Refresh"}
                     </button>
 
                     <button
@@ -2423,6 +2650,52 @@ function AppContent({
                     )) {
                       unpinnedGrouped.push(entry);
                     }
+
+                    const renderCheckBadge = (row: InventoryRow) => {
+                      const live = itemSyncStates[row.id];
+                      if (live?.state === "checking") {
+                        return (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[var(--sg-accent)]">
+                            <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+                            Checking…
+                          </span>
+                        );
+                      }
+                      if (live?.state === "error" || row.lastError) {
+                        return (
+                          <span
+                            title={row.lastError ?? "Check failed"}
+                            className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                          >
+                            <ShieldAlert className="h-2.5 w-2.5" />
+                            Check failed
+                          </span>
+                        );
+                      }
+                      const effectiveScannedAt = live?.checkedAt ?? row.scannedAt;
+                      if (live?.state === "done") {
+                        return (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                            <CheckCircle2 className="h-2.5 w-2.5" />
+                            Checked
+                          </span>
+                        );
+                      }
+                      if (effectiveScannedAt) {
+                        return (
+                          <span
+                            title={`Last checked: ${formatRelativeScan(effectiveScannedAt)}`}
+                            className="sg-text-faint text-[10px]"
+                          >
+                            Checked {formatRelativeScan(effectiveScannedAt)}
+                          </span>
+                        );
+                      }
+                      if (row.kind === "checkout") {
+                        return <span className="sg-text-faint text-[10px]">Not checked</span>;
+                      }
+                      return null;
+                    };
 
                     const renderCard = (row: InventoryRow) => {
                       const isSelected = row.id === selectedItemId;
@@ -2691,15 +2964,15 @@ function AppContent({
                             <div className="flex items-center gap-1">
                               <button
                                 type="button"
-                                title={`Open the inspector for ${row.name}`}
-                                aria-label={`Open the inspector for ${row.name}`}
+                                title={`Open ${row.name} in File Explorer`}
+                                aria-label={`Open ${row.name} in File Explorer`}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  handleSelectRow(row);
+                                  void handleLaunch(row.id, "explorer");
                                 }}
                                 className="sg-pill sg-pill-btn inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition"
                               >
-                                <ChevronRight className="h-3 w-3" />
+                                <FolderOpen className="h-3 w-3" />
                                 Open
                               </button>
                               <button
@@ -2756,12 +3029,8 @@ function AppContent({
                               </button>
                             </div>
 
-                            <div className="flex items-center gap-1">
-                              {!row.lastCommitSubject && (
-                                <span className="sg-text-faint mr-0.5">
-                                  {formatShortRelativeDate(row.lastCommitEpoch, row.scannedAt)}
-                                </span>
-                              )}
+                            <div className="flex items-center gap-1.5">
+                              {renderCheckBadge(row)}
                               {row.kind === "checkout" &&
                                 row.trust === "trusted" &&
                                 (s?.behind ?? 0) > 0 && (
@@ -3237,7 +3506,30 @@ function AppContent({
 
                                       {/* Last scan */}
                                       <td className="px-3 py-2.5 sg-text-muted">
-                                        {formatRelativeScan(row.scannedAt)}
+                                        {itemSyncStates[row.id]?.state === "checking" ? (
+                                          <span className="inline-flex items-center gap-1 text-[var(--sg-accent)]">
+                                            <RefreshCw className="h-3 w-3 animate-spin" />
+                                            Checking…
+                                          </span>
+                                        ) : itemSyncStates[row.id]?.state === "error" ||
+                                          row.lastError ? (
+                                          <span
+                                            title={row.lastError ?? "Check failed"}
+                                            className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400"
+                                          >
+                                            <ShieldAlert className="h-3 w-3" />
+                                            Failed
+                                          </span>
+                                        ) : itemSyncStates[row.id]?.state === "done" ? (
+                                          <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                                            <CheckCircle2 className="h-3 w-3" />
+                                            Checked just now
+                                          </span>
+                                        ) : row.scannedAt ? (
+                                          formatRelativeScan(row.scannedAt)
+                                        ) : (
+                                          <span className="sg-text-faint">Not checked</span>
+                                        )}
                                       </td>
 
                                       {/* Per-row Fetch + Launchers + Inspector chevron */}
@@ -3412,23 +3704,25 @@ function AppContent({
                 )}
               </div>
 
-              <div role="tablist" className="flex gap-1 border-b sg-border px-4 py-2">
-                {(["overview", "changes", "history", "remotes", "notes"] as const).map((tab) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    role="tab"
-                    aria-selected={inspectorTab === tab}
-                    onClick={() => setInspectorTab(tab)}
-                    className={`cursor-pointer rounded px-2.5 py-1 text-xs font-medium capitalize transition ${
-                      inspectorTab === tab
-                        ? "sg-badge sg-text-strong"
-                        : "sg-text-muted hover:sg-group hover:sg-text"
-                    }`}
-                  >
-                    {tab}
-                  </button>
-                ))}
+              <div role="tablist" className="flex flex-wrap gap-1 border-b sg-border px-4 py-2">
+                {(["overview", "branches", "changes", "history", "remotes", "notes"] as const).map(
+                  (tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      role="tab"
+                      aria-selected={inspectorTab === tab}
+                      onClick={() => setInspectorTab(tab)}
+                      className={`cursor-pointer rounded px-2.5 py-1 text-xs font-medium capitalize transition ${
+                        inspectorTab === tab
+                          ? "sg-badge sg-text-strong"
+                          : "sg-text-muted hover:sg-group hover:sg-text"
+                      }`}
+                    >
+                      {tab}
+                    </button>
+                  ),
+                )}
               </div>
 
               <div className="flex-1 overflow-y-auto p-4">
@@ -3452,12 +3746,123 @@ function AppContent({
                         ? `${selectedRow.lastCommitAuthor} · ${formatCommitDate(selectedRow.lastCommitEpoch)}`
                         : "—"}
                     </dd>
+                    <dt className="sg-text-muted">Project</dt>
+                    <dd>
+                      <select
+                        aria-label={`Project for ${selectedRow.name}`}
+                        disabled={busyAction !== null}
+                        value={selectedRow.projectId ?? ""}
+                        onChange={(e) => {
+                          const next = e.currentTarget.value || null;
+                          void runMutation("Updating project…", () =>
+                            assignItemToProject(selectedRow.id, next),
+                          );
+                        }}
+                        className="sg-border-strong sg-canvas sg-text-strong w-full max-w-[220px] rounded border px-2 py-1 text-xs focus:border-[var(--sg-accent)] focus:outline-none disabled:opacity-50"
+                      >
+                        <option value="">Unassigned</option>
+                        {snapshot.projects
+                          .filter((p) => !p.archived || p.id === selectedRow.projectId)
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.label}
+                              {p.archived ? " (archived)" : ""}
+                            </option>
+                          ))}
+                      </select>
+                    </dd>
                     <dt className="sg-text-muted">Stashes</dt>
                     <dd className="font-mono-tabular sg-text">
                       {selectedRow.status?.stashCount ?? 0}
                     </dd>
+                    <dt className="sg-text-muted">Tags</dt>
+                    <dd className="space-y-1.5">
+                      <div className="flex flex-wrap gap-1">
+                        {snapshot.tags.map((t) => {
+                          const assigned = selectedRow.tagIds.includes(t.id);
+                          return (
+                            <span
+                              key={t.id}
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition ${
+                                assigned
+                                  ? "border-[var(--sg-accent)]/60 bg-[var(--sg-accent)]/15 text-[var(--sg-accent)]"
+                                  : "sg-border sg-canvas sg-text-muted"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => {
+                                  void runMutation("Updating tag…", () =>
+                                    toggleItemTag(selectedRow.id, t.id, !assigned),
+                                  );
+                                }}
+                                className="cursor-pointer font-medium"
+                              >
+                                #{t.label}
+                              </button>
+                              <button
+                                type="button"
+                                title={`Delete tag ${t.label}`}
+                                disabled={busyAction !== null}
+                                onClick={() => {
+                                  void runMutation("Deleting tag…", () => deleteTag(t.id));
+                                }}
+                                className="cursor-pointer opacity-60 hover:opacity-100"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const trimmed = newTagDraft.trim();
+                          if (!trimmed) return;
+                          setNewTagDraft("");
+                          void runMutation("Creating tag…", () => createTag(trimmed));
+                        }}
+                        className="flex gap-1"
+                      >
+                        <input
+                          aria-label="New tag name"
+                          value={newTagDraft}
+                          onChange={(e) => setNewTagDraft(e.currentTarget.value)}
+                          placeholder="Add tag…"
+                          className="sg-border-strong sg-canvas sg-text-strong w-28 rounded border px-2 py-0.5 text-[11px] focus:border-[var(--sg-accent)] focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={busyAction !== null || !newTagDraft.trim()}
+                          className="sg-btn-secondary cursor-pointer rounded border px-2 py-0.5 text-[11px] disabled:opacity-50"
+                        >
+                          Add
+                        </button>
+                      </form>
+                    </dd>
                   </dl>
                 )}
+
+                {inspectorTab === "branches" &&
+                  (selectedRow.kind === "checkout" && selectedRow.trust === "trusted" ? (
+                    <BranchesStashesPanel
+                      itemId={selectedRow.id}
+                      disabled={busyAction !== null}
+                      onSnapshotUpdated={(updated, notice) => {
+                        queryClient.setQueryData(["dashboardSnapshot"], updated);
+                        setActionNotice(notice);
+                        setTimeout(() => {
+                          if (mountedRef.current) setActionNotice(null);
+                        }, 3000);
+                      }}
+                    />
+                  ) : (
+                    <p className="sg-text-muted text-xs">
+                      Trust this Git checkout first to manage branches and stashes.
+                    </p>
+                  ))}
 
                 {inspectorTab === "changes" && (
                   <div className="space-y-4">

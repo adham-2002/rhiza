@@ -55,6 +55,63 @@ impl Catalog {
         }
     }
 
+    pub fn list_projects(
+        &self,
+        workspace_id: &str,
+    ) -> Result<Vec<(ProjectRecord, u32)>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT p.id, p.workspace_id, p.label, p.archived_at,
+                    (SELECT COUNT(*) FROM local_item li
+                     JOIN root r ON r.id = li.root_id
+                     WHERE li.project_id = p.id AND li.detached_at IS NULL AND r.enabled = 1)
+             FROM project p
+             WHERE p.workspace_id = ?1
+             ORDER BY p.archived_at IS NOT NULL ASC, p.label ASC",
+        )?;
+        let rows = stmt
+            .query_map([workspace_id], |row| {
+                Ok((
+                    ProjectRecord {
+                        id: row.get(0)?,
+                        workspace_id: row.get(1)?,
+                        label: row.get(2)?,
+                        archived_at: row.get(3)?,
+                    },
+                    row.get::<_, i64>(4)?.max(0) as u32,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Deleting a project unassigns its items via `ON DELETE SET NULL` and leaves all checkouts and notes intact.
+    pub fn delete_project(&self, project_id: &str) -> Result<usize, StorageError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM project WHERE id = ?1", [project_id])?)
+    }
+
+    pub fn assign_local_item_to_project(
+        &mut self,
+        local_item_id: &str,
+        project_id: Option<&str>,
+    ) -> Result<usize, StorageError> {
+        let tx = self.conn.transaction()?;
+        let affected = tx.execute(
+            "UPDATE local_item SET project_id = ?1, updated_at = datetime('now') WHERE id = ?2",
+            params![project_id, local_item_id],
+        )?;
+        if affected > 0 {
+            tx.execute(
+                "UPDATE repository SET project_id = ?1, updated_at = datetime('now')
+                 WHERE id = (SELECT repo_id FROM local_item WHERE id = ?2)",
+                params![project_id, local_item_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(affected)
+    }
+
     pub fn assign_repository_to_project(
         &self,
         repo_id: &str,
@@ -137,6 +194,82 @@ impl Catalog {
             params![tag_id, repo_id],
         )?;
         Ok(())
+    }
+
+    pub fn list_tags(
+        &self,
+        workspace_id: &str,
+    ) -> Result<Vec<spidergit_domain::TagSummary>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, t.workspace_id, t.label,
+                    (SELECT COUNT(*) FROM tag_local_item tli
+                     JOIN local_item li ON li.id = tli.local_item_id
+                     JOIN root r ON r.id = li.root_id
+                     WHERE tli.tag_id = t.id AND li.detached_at IS NULL AND r.enabled = 1)
+             FROM tag t
+             WHERE t.workspace_id = ?1
+             ORDER BY t.label ASC",
+        )?;
+        let rows = stmt
+            .query_map([workspace_id], |row| {
+                Ok(spidergit_domain::TagSummary {
+                    id: row.get(0)?,
+                    workspace_id: row.get(1)?,
+                    label: row.get(2)?,
+                    item_count: row.get::<_, i64>(3)?.max(0) as u32,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_tag(&self, tag_id: &str) -> Result<usize, StorageError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM tag WHERE id = ?1", [tag_id])?)
+    }
+
+    pub fn set_local_item_tag(
+        &self,
+        tag_id: &str,
+        local_item_id: &str,
+        assigned: bool,
+    ) -> Result<(), StorageError> {
+        if assigned {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO tag_local_item (tag_id, local_item_id) VALUES (?1, ?2)",
+                params![tag_id, local_item_id],
+            )?;
+        } else {
+            self.conn.execute(
+                "DELETE FROM tag_local_item WHERE tag_id = ?1 AND local_item_id = ?2",
+                params![tag_id, local_item_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn list_workspace_item_tags(
+        &self,
+        workspace_id: &str,
+    ) -> Result<std::collections::HashMap<String, Vec<String>>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT tli.local_item_id, tli.tag_id
+             FROM tag_local_item tli
+             JOIN tag t ON t.id = tli.tag_id
+             WHERE t.workspace_id = ?1
+             ORDER BY t.label ASC",
+        )?;
+        let mut map: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        let rows = stmt.query_map([workspace_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for pair in rows {
+            let (item_id, tag_id) = pair?;
+            map.entry(item_id).or_default().push(tag_id);
+        }
+        Ok(map)
     }
 
     pub fn save_view(

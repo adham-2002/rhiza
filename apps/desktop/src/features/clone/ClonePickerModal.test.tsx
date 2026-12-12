@@ -7,7 +7,9 @@ afterEach(() => {
   cleanup();
 });
 
-const roots = [{ id: "root-1", displayPath: "C:\\Work", depth: 3, itemCount: 2 }];
+const roots = [
+  { id: "root-1", workspaceId: "ws-1", displayPath: "C:\\Work", depth: 3, itemCount: 2 },
+];
 
 describe("ClonePickerModal", () => {
   it("blocks submission with empty folder name or URL and calls onClone with trimmed values", async () => {

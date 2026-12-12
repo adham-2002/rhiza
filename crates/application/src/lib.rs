@@ -27,7 +27,7 @@ pub mod writes;
 #[cfg(feature = "writes")]
 pub use appearance::BackgroundImageData;
 #[cfg(feature = "writes")]
-pub use dashboard::LocalInventoryService;
+pub use dashboard::{LocalInventoryService, SyncItemProgress};
 pub use discovery::{
     DiscoveryServiceError, detach_root, register_root_checked, scan_and_persist_root,
 };
