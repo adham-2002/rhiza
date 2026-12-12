@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { Archive, GitBranch, Plus, RefreshCw } from "lucide-react";
+import { Archive, GitBranch, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
   applyStash,
   createBranch,
   createStash,
+  deleteBranch,
+  dropStash,
   listCheckoutRefs,
   normalizeIpcError,
   switchBranch,
@@ -156,20 +158,37 @@ export function BranchesStashesPanel({
                     Current
                   </span>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={isDisabled}
-                    onClick={() =>
-                      void runAction(
-                        "Switching branch…",
-                        () => switchBranch(itemId, b.name),
-                        `Switched to ${b.name}.`,
-                      )
-                    }
-                    className="sg-btn-secondary cursor-pointer rounded border px-2 py-0.5 text-[11px] font-medium disabled:opacity-50"
-                  >
-                    Switch
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={isDisabled}
+                      onClick={() =>
+                        void runAction(
+                          "Switching branch…",
+                          () => switchBranch(itemId, b.name),
+                          `Switched to ${b.name}.`,
+                        )
+                      }
+                      className="sg-btn-secondary cursor-pointer rounded border px-2 py-0.5 text-[11px] font-medium disabled:opacity-50"
+                    >
+                      Switch
+                    </button>
+                    <button
+                      type="button"
+                      title={`Delete merged branch ${b.name}`}
+                      disabled={isDisabled}
+                      onClick={() =>
+                        void runAction(
+                          "Deleting branch…",
+                          () => deleteBranch(itemId, b.name),
+                          `Deleted branch ${b.name}.`,
+                        )
+                      }
+                      className="sg-border-strong sg-text-muted cursor-pointer rounded border p-1 transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-500 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
                 )}
               </li>
             ))}
@@ -256,6 +275,21 @@ export function BranchesStashesPanel({
                     className="sg-btn-primary cursor-pointer rounded px-2 py-0.5 text-[11px] font-semibold disabled:opacity-50"
                   >
                     Pop
+                  </button>
+                  <button
+                    type="button"
+                    title={`Drop ${st.reference}`}
+                    disabled={isDisabled}
+                    onClick={() =>
+                      void runAction(
+                        "Dropping stash…",
+                        () => dropStash(itemId, st.reference),
+                        `Dropped ${st.reference}.`,
+                      )
+                    }
+                    className="sg-border-strong sg-text-muted cursor-pointer rounded border p-1 transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-500 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3 w-3" />
                   </button>
                 </div>
               </li>

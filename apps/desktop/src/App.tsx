@@ -58,6 +58,7 @@ import {
 import {
   setWindowBackdrop,
   setWindowCaption,
+  addRemote,
   assignItemToProject,
   cancelJob,
   checkHealth,
@@ -65,13 +66,18 @@ import {
   confirmCommit,
   connectProviderAccount,
   createProject,
+  createSavedView,
   createTag,
   createWorkspace,
   deleteProject,
+  deleteSavedView,
   deleteTag,
   deleteWorkspace,
   detachRoot,
+  discardFileChanges,
   disconnectProviderAccount,
+  getCommitDiff,
+  getFileDiff,
   getProviderAccountIdentity,
   executeBatchOperation,
   fetchAllCheckouts,
@@ -97,7 +103,9 @@ import {
   pushCurrentBranch,
   refreshAllCheckouts,
   registerAndScanRoot,
+  removeRemote,
   renameProject,
+  rescanWorkspaceRoots,
   saveAppearanceBackground,
   saveItemAnnotation,
   setProjectArchived,
@@ -113,6 +121,7 @@ import {
   type BulkPreviewRow,
   type CheckoutDetail,
   type DashboardSnapshot,
+  type DiffOutput,
   type HealthResponse,
   type InventoryRow,
   type IpcError,
@@ -139,6 +148,7 @@ import { ClonePickerModal } from "./features/clone/ClonePickerModal.tsx";
 import type { ProviderAccountIdentity } from "./lib/ipc";
 import { GithubPublicPanel } from "./features/providers/GithubPublicPanel";
 import { ProviderAccountRow } from "./features/providers/ProviderAccountRow";
+import { ProviderReposPanel } from "./features/providers/ProviderReposPanel";
 import { BackgroundControls } from "./features/settings/BackgroundControls.tsx";
 import { BackgroundLayer } from "./features/shell/BackgroundLayer.tsx";
 import { PublishFormModal } from "./features/publish/PublishFormModal.tsx";
@@ -195,6 +205,7 @@ const EMPTY_SNAPSHOT: DashboardSnapshot = {
   workspaces: [],
   projects: [],
   tags: [],
+  savedViews: [],
   accounts: [],
   roots: [],
   rows: [],
@@ -673,7 +684,20 @@ function AppContent({
     msg: string;
     diff: string;
     truncated: boolean;
+    authorLabel: string | null;
+    identityWarning: string | null;
   } | null>(null);
+  const [activeFileDiff, setActiveFileDiff] = useState<{
+    path: string;
+    output: DiffOutput;
+  } | null>(null);
+  const [activeCommitDiff, setActiveCommitDiff] = useState<{
+    oid: string;
+    output: DiffOutput;
+  } | null>(null);
+  const [newRemoteName, setNewRemoteName] = useState("");
+  const [newRemoteUrl, setNewRemoteUrl] = useState("");
+  const [newViewName, setNewViewName] = useState("");
   // A review only speaks for the message and selection it was made from: change either and the
   // panel disappears rather than showing a diff that no longer matches what would be committed.
   const currentCommitReview =
@@ -1173,6 +1197,8 @@ function AppContent({
     setDetail(null);
     setSelectedPaths([]);
     setCommitMsg("");
+    setActiveFileDiff(null);
+    setActiveCommitDiff(null);
     setNoteDraft(row.note ?? "");
     setDetailLoading(row.kind === "checkout" && row.trust === "trusted");
     selectItem(row.id);
@@ -2043,6 +2069,18 @@ function AppContent({
                   )}
                 </section>
 
+                <ProviderReposPanel
+                  accounts={snapshot.accounts}
+                  roots={snapshot.roots}
+                  onCloned={(updated, notice) => {
+                    queryClient.setQueryData(["dashboardSnapshot"], updated);
+                    setActionNotice(notice);
+                    setTimeout(() => {
+                      if (mountedRef.current) setActionNotice(null);
+                    }, 3000);
+                  }}
+                />
+
                 <GithubPublicPanel roots={snapshot.roots} />
               </div>
             ) : activeNav === "mcp" ? (
@@ -2423,7 +2461,128 @@ function AppContent({
                     </>
                   )}
 
+                  {snapshot.savedViews.length > 0 && (
+                    <>
+                      <span className="sg-border mx-1 h-4 border-l" aria-hidden="true" />
+                      {snapshot.savedViews.map((v) => (
+                        <span
+                          key={v.id}
+                          className="sg-pill inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[11px]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              try {
+                                const f = JSON.parse(v.filterJson) as {
+                                  statusFilter?: string;
+                                  selectedGroup?: string;
+                                  selectedProjectId?: string;
+                                  selectedTagId?: string;
+                                  searchQuery?: string;
+                                };
+                                if (
+                                  f.statusFilter === "all" ||
+                                  f.statusFilter === "dirty" ||
+                                  f.statusFilter === "ahead" ||
+                                  f.statusFilter === "behind" ||
+                                  f.statusFilter === "stashes" ||
+                                  f.statusFilter === "issues"
+                                ) {
+                                  setStatusFilter(f.statusFilter);
+                                }
+                                if (typeof f.selectedGroup === "string") {
+                                  setSelectedGroup(f.selectedGroup);
+                                }
+                                if (typeof f.selectedProjectId === "string") {
+                                  setSelectedProjectId(f.selectedProjectId);
+                                }
+                                if (typeof f.selectedTagId === "string") {
+                                  setSelectedTagId(f.selectedTagId);
+                                }
+                                if (typeof f.searchQuery === "string") {
+                                  setSearchQuery(f.searchQuery);
+                                }
+                              } catch {
+                                // Ignore malformed saved view JSON.
+                              }
+                            }}
+                            className="cursor-pointer font-medium hover:underline"
+                          >
+                            {v.label}
+                          </button>
+                          <button
+                            type="button"
+                            title={`Delete view ${v.label}`}
+                            onClick={() => {
+                              void runMutation("Deleting view…", () => deleteSavedView(v.id));
+                            }}
+                            className="sg-text-faint cursor-pointer hover:text-red-500"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </>
+                  )}
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const label = newViewName.trim();
+                      if (!label) return;
+                      const filterJson = JSON.stringify({
+                        statusFilter,
+                        selectedGroup,
+                        selectedProjectId,
+                        selectedTagId,
+                        searchQuery,
+                      });
+                      const sortJson = JSON.stringify({ sortField, sortAsc });
+                      setNewViewName("");
+                      void runMutation(
+                        "Saving view…",
+                        () => createSavedView(label, filterJson, sortJson),
+                        `Saved view "${label}".`,
+                      );
+                    }}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <input
+                      aria-label="Save current filter as view"
+                      value={newViewName}
+                      onChange={(e) => setNewViewName(e.currentTarget.value)}
+                      placeholder="Save view…"
+                      className="sg-border-strong sg-canvas sg-text-strong h-7 w-24 rounded-full border px-2.5 text-[11px] placeholder-zinc-500 focus:w-32 focus:border-[var(--sg-accent)] focus:outline-none"
+                    />
+                    {newViewName.trim() && (
+                      <button
+                        type="submit"
+                        disabled={busyAction !== null}
+                        className="sg-btn-secondary h-7 cursor-pointer rounded-full border px-2 text-[11px] font-medium"
+                      >
+                        Save
+                      </button>
+                    )}
+                  </form>
+
                   <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busyAction !== null || !wantsPaintedBackdrop}
+                      title="Walk registered roots to discover newly created repositories"
+                      onClick={() => {
+                        void runMutation(
+                          "Discovering…",
+                          rescanWorkspaceRoots,
+                          "Discovered repositories across registered roots.",
+                        );
+                      }}
+                      className="sg-pill sg-pill-btn inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:opacity-60"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      Discover
+                    </button>
+
                     <button
                       type="button"
                       disabled={busyAction !== null || !wantsPaintedBackdrop}
@@ -3874,39 +4033,90 @@ function AppContent({
                           {detail.changedFiles.map((f, idx) => {
                             const checked = selectedPaths.includes(f.path);
                             return (
-                              <li key={`${f.path}-${idx}`}>
-                                <label className="flex cursor-pointer items-start gap-2 rounded sg-canvas px-2.5 py-1.5 hover:bg-black/5 dark:hover:bg-white/5">
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={(e) => {
-                                      if (e.currentTarget.checked) {
-                                        setSelectedPaths((prev) => [...prev, f.path]);
-                                      } else {
-                                        setSelectedPaths((prev) =>
-                                          prev.filter((p) => p !== f.path),
-                                        );
-                                      }
-                                    }}
-                                    className="mt-0.5 accent-[var(--sg-accent)]"
-                                  />
-                                  <span
-                                    className={`shrink-0 rounded px-1 font-semibold ${
-                                      f.conflict
-                                        ? "bg-red-500/20 text-red-600 dark:text-red-300"
+                              <li key={`${f.path}-${idx}`} className="space-y-1">
+                                <div className="flex items-start justify-between gap-1.5 rounded sg-canvas px-2.5 py-1.5 hover:bg-black/5 dark:hover:bg-white/5">
+                                  <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={(e) => {
+                                        if (e.currentTarget.checked) {
+                                          setSelectedPaths((prev) => [...prev, f.path]);
+                                        } else {
+                                          setSelectedPaths((prev) =>
+                                            prev.filter((p) => p !== f.path),
+                                          );
+                                        }
+                                      }}
+                                      className="mt-0.5 accent-[var(--sg-accent)]"
+                                    />
+                                    <span
+                                      className={`shrink-0 rounded px-1 font-semibold ${
+                                        f.conflict
+                                          ? "bg-red-500/20 text-red-600 dark:text-red-300"
+                                          : f.untracked
+                                            ? "sg-badge sg-text"
+                                            : "bg-amber-500/20 text-amber-600 dark:text-amber-300"
+                                      }`}
+                                    >
+                                      {f.conflict
+                                        ? "!"
                                         : f.untracked
-                                          ? "sg-badge sg-text"
-                                          : "bg-amber-500/20 text-amber-600 dark:text-amber-300"
-                                    }`}
-                                  >
-                                    {f.conflict
-                                      ? "!"
-                                      : f.untracked
-                                        ? "?"
-                                        : `${f.staged ?? "."}${f.unstaged ?? "."}`}
-                                  </span>
-                                  <bdi className="break-all sg-text">{f.path}</bdi>
-                                </label>
+                                          ? "?"
+                                          : `${f.staged ?? "."}${f.unstaged ?? "."}`}
+                                    </span>
+                                    <bdi className="break-all sg-text">{f.path}</bdi>
+                                  </label>
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (activeFileDiff?.path === f.path) {
+                                          setActiveFileDiff(null);
+                                          return;
+                                        }
+                                        void getFileDiff(selectedRow.id, f.path)
+                                          .then((output) =>
+                                            setActiveFileDiff({ path: f.path, output }),
+                                          )
+                                          .catch((err: unknown) =>
+                                            setActionError(normalizeIpcError(err)),
+                                          );
+                                      }}
+                                      className="sg-btn-secondary cursor-pointer rounded border px-1.5 py-0.5 text-[10px]"
+                                    >
+                                      {activeFileDiff?.path === f.path ? "Hide" : "Diff"}
+                                    </button>
+                                    {!f.untracked && (
+                                      <button
+                                        type="button"
+                                        title={`Discard changes to ${f.path}`}
+                                        disabled={busyAction !== null}
+                                        onClick={() => {
+                                          void runMutation(
+                                            "Discarding…",
+                                            () => discardFileChanges(selectedRow.id, f.path),
+                                            `Discarded changes in ${f.path}.`,
+                                          ).then((ok) => {
+                                            if (ok) {
+                                              setActiveFileDiff(null);
+                                              void detailLoader(selectedRow.id).then(setDetail);
+                                            }
+                                          });
+                                        }}
+                                        className="sg-border-strong sg-text-muted cursor-pointer rounded border px-1.5 py-0.5 text-[10px] hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-500 disabled:opacity-50"
+                                      >
+                                        Discard
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                                {activeFileDiff?.path === f.path && (
+                                  <pre className="sg-border sg-card max-h-52 overflow-auto rounded border p-2 text-[11px] leading-4 whitespace-pre-wrap">
+                                    {activeFileDiff.output.text || "(No diff output)"}
+                                    {activeFileDiff.output.truncated ? "\n… (truncated)" : ""}
+                                  </pre>
+                                )}
                               </li>
                             );
                           })}
@@ -3929,6 +4139,8 @@ function AppContent({
                                   msg,
                                   diff: preview.diff,
                                   truncated: preview.diffTruncated,
+                                  authorLabel: preview.authorLabel,
+                                  identityWarning: preview.identityWarning,
                                 }),
                               )
                               .catch((err: unknown) => setCommitError(commitErrorMessage(err)))
@@ -3948,6 +4160,8 @@ function AppContent({
                               paths={currentCommitReview.paths}
                               diff={currentCommitReview.diff}
                               truncated={currentCommitReview.truncated}
+                              authorLabel={currentCommitReview.authorLabel}
+                              identityWarning={currentCommitReview.identityWarning}
                               busy={busyAction !== null}
                               onConfirm={() => {
                                 const review = currentCommitReview;
@@ -4008,17 +4222,37 @@ function AppContent({
                             key={c.oid}
                             className="rounded-md border sg-border sg-canvas p-2.5 text-xs"
                           >
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-[var(--sg-accent)]">
-                                <GitCommitHorizontal className="h-3.5 w-3.5" />
-                                {c.shortOid}
-                              </span>
-                              <span className="font-mono-tabular text-[10px] sg-text-faint">
-                                {formatCommitDate(c.committerEpoch)}
-                              </span>
-                            </div>
-                            <p className="mt-1 font-medium sg-text-strong">{c.subject}</p>
-                            <p className="mt-0.5 text-[11px] sg-text-muted">{c.author}</p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (activeCommitDiff?.oid === c.oid) {
+                                  setActiveCommitDiff(null);
+                                  return;
+                                }
+                                void getCommitDiff(selectedRow.id, c.oid)
+                                  .then((output) => setActiveCommitDiff({ oid: c.oid, output }))
+                                  .catch((err: unknown) => setActionError(normalizeIpcError(err)));
+                              }}
+                              className="w-full cursor-pointer text-left"
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-[var(--sg-accent)]">
+                                  <GitCommitHorizontal className="h-3.5 w-3.5" />
+                                  {c.shortOid}
+                                </span>
+                                <span className="font-mono-tabular text-[10px] sg-text-faint">
+                                  {formatCommitDate(c.committerEpoch)}
+                                </span>
+                              </div>
+                              <p className="mt-1 font-medium sg-text-strong">{c.subject}</p>
+                              <p className="mt-0.5 text-[11px] sg-text-muted">{c.author}</p>
+                            </button>
+                            {activeCommitDiff?.oid === c.oid && (
+                              <pre className="sg-border sg-card mt-2 max-h-60 overflow-auto rounded border p-2 font-mono text-[11px] leading-4 whitespace-pre-wrap">
+                                {activeCommitDiff.output.text || "(Empty commit diff)"}
+                                {activeCommitDiff.output.truncated ? "\n… (truncated)" : ""}
+                              </pre>
+                            )}
                           </li>
                         ))}
                       </ul>
@@ -4032,7 +4266,7 @@ function AppContent({
                 )}
 
                 {inspectorTab === "remotes" && (
-                  <div>
+                  <div className="space-y-3">
                     {detail && detail.remotes.length > 0 ? (
                       <ul className="font-mono-tabular space-y-2 text-xs">
                         {detail.remotes.map((r, idx) => (
@@ -4040,11 +4274,32 @@ function AppContent({
                             key={`${r.name}-${r.direction}-${idx}`}
                             className="rounded-md border sg-border sg-canvas p-2.5"
                           >
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-2">
                               <strong className="sg-text-strong">{r.name}</strong>
-                              <span className="rounded sg-badge px-1.5 py-0.5 text-[10px] sg-text-muted uppercase">
-                                {r.direction}
-                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <span className="rounded sg-badge px-1.5 py-0.5 text-[10px] sg-text-muted uppercase">
+                                  {r.direction}
+                                </span>
+                                {r.direction === "fetch" && (
+                                  <button
+                                    type="button"
+                                    title={`Remove remote ${r.name}`}
+                                    disabled={busyAction !== null}
+                                    onClick={() => {
+                                      void runMutation(
+                                        "Removing remote…",
+                                        () => removeRemote(selectedRow.id, r.name),
+                                        `Removed remote ${r.name}.`,
+                                      ).then((ok) => {
+                                        if (ok) void detailLoader(selectedRow.id).then(setDetail);
+                                      });
+                                    }}
+                                    className="sg-border-strong sg-text-muted cursor-pointer rounded border p-0.5 hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-500 disabled:opacity-50"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
                             </div>
                             <p className="mt-1 break-all text-[11px] sg-text-muted">
                               <bdi>{r.url}</bdi>
@@ -4054,6 +4309,55 @@ function AppContent({
                       </ul>
                     ) : (
                       <p className="text-xs sg-text-muted">No remotes configured.</p>
+                    )}
+
+                    {selectedRow.kind === "checkout" && selectedRow.trust === "trusted" && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const name = newRemoteName.trim();
+                          const url = newRemoteUrl.trim();
+                          if (!name || !url) return;
+                          void runMutation(
+                            "Adding remote…",
+                            () => addRemote(selectedRow.id, name, url),
+                            `Added remote ${name}.`,
+                          ).then((ok) => {
+                            if (ok) {
+                              setNewRemoteName("");
+                              setNewRemoteUrl("");
+                              void detailLoader(selectedRow.id).then(setDetail);
+                            }
+                          });
+                        }}
+                        className="sg-border space-y-2 border-t pt-3"
+                      >
+                        <p className="sg-text-muted text-[11px] font-medium">Add remote</p>
+                        <input
+                          aria-label="New remote name"
+                          value={newRemoteName}
+                          onChange={(e) => setNewRemoteName(e.currentTarget.value)}
+                          placeholder="Remote name (e.g. origin, upstream)"
+                          className="sg-border-strong sg-canvas sg-text-strong w-full rounded border px-2 py-1 text-xs focus:border-[var(--sg-accent)] focus:outline-none"
+                        />
+                        <input
+                          aria-label="New remote URL"
+                          value={newRemoteUrl}
+                          onChange={(e) => setNewRemoteUrl(e.currentTarget.value)}
+                          placeholder="https://github.com/owner/repo.git"
+                          className="sg-border-strong sg-canvas sg-text-strong w-full rounded border px-2 py-1 text-xs focus:border-[var(--sg-accent)] focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={
+                            busyAction !== null || !newRemoteName.trim() || !newRemoteUrl.trim()
+                          }
+                          className="sg-btn-primary inline-flex w-full cursor-pointer items-center justify-center gap-1 rounded px-2.5 py-1 text-xs font-semibold disabled:opacity-50"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Add remote
+                        </button>
+                      </form>
                     )}
                   </div>
                 )}

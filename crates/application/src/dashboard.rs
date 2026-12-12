@@ -11,9 +11,10 @@ use crate::writes::PushReviewFingerprint;
 use crate::writes::{ReviewStore, WriteReviewFingerprint};
 use spidergit_domain::{
     ActionJournalItem, AnnotationTargetKind, BranchSummary, CheckoutDetail, CheckoutRefs,
-    CheckoutStatus, CommitPreview, DashboardSnapshot, InventoryRow, IpcError, IpcErrorCode,
-    LauncherSettings, LocalItemKind, ProjectSummary, ProviderAccountSummary, ProviderKind,
-    RootSummary, StashSummary, TrustState, WeeklyActivityReport, WorkspaceSummary,
+    CheckoutStatus, CommitPreview, DashboardSnapshot, DiffOutput, InventoryRow, IpcError,
+    IpcErrorCode, LauncherSettings, LocalItemKind, ProjectSummary, ProviderAccountSummary,
+    ProviderKind, ProviderRepoItem, RootSummary, SavedViewSummary, StashSummary, TrustState,
+    WeeklyActivityReport, WorkspaceSummary,
 };
 use spidergit_git::operation::GitOperation;
 use spidergit_git::parsers::parse_log_bytes;
@@ -59,6 +60,46 @@ fn validate_branch_name(raw: &str) -> Result<&str, IpcError> {
         ));
     }
     Ok(trimmed)
+}
+
+fn validate_relative_file_path(raw: &str) -> Result<&str, IpcError> {
+    let trimmed = raw.trim();
+    let p = Path::new(trimmed);
+    let ok = !trimmed.is_empty()
+        && !trimmed.starts_with('-')
+        && !trimmed.contains('\0')
+        && !p.is_absolute()
+        && p.components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !ok {
+        return Err(IpcError::new(
+            IpcErrorCode::InvalidInput,
+            "Invalid file path.",
+            false,
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn parse_workspace_identity(raw: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (None, None);
+    };
+    if let (Some(lt), Some(gt)) = (text.find('<'), text.rfind('>'))
+        && lt < gt
+    {
+        let name = text[..lt].trim();
+        let email = text[lt + 1..gt].trim();
+        return (
+            (!name.is_empty()).then(|| name.to_string()),
+            (!email.is_empty()).then(|| email.to_string()),
+        );
+    }
+    if text.contains('@') {
+        (None, Some(text.to_string()))
+    } else {
+        (Some(text.to_string()), None)
+    }
 }
 
 fn map_run_error(label: &str, err: RunError) -> IpcError {
@@ -867,6 +908,564 @@ impl LocalInventoryService {
         build_snapshot(&catalog, &ws_id)
     }
 
+    pub fn get_file_diff(
+        &self,
+        item_id: &str,
+        relative_path: &str,
+    ) -> Result<DiffOutput, IpcError> {
+        let rel = validate_relative_file_path(relative_path)?;
+        let dir = self.checkout_dir_for(item_id)?;
+        let git = resolve_trusted_git(&dir, None).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Git executable was not found on PATH.",
+                false,
+            )
+        })?;
+        let cfg = RunConfig {
+            timeout: Duration::from_secs(10),
+            ..RunConfig::default()
+        };
+        let cancel = CancelToken::new();
+        let args = vec![
+            "diff".to_string(),
+            "HEAD".to_string(),
+            "--".to_string(),
+            rel.to_string(),
+        ];
+        let out = run_process_bounded(&git, &args, &dir, &cfg, &cancel)
+            .map_err(|e| map_run_error("File diff", e))?;
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        if text.trim().is_empty() {
+            // Try index-less diff (for unborn HEAD) or read untracked file content directly.
+            let fallback = run_process_bounded(
+                &git,
+                &["diff".to_string(), "--".to_string(), rel.to_string()],
+                &dir,
+                &cfg,
+                &cancel,
+            )
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+            if !fallback.trim().is_empty() {
+                text = fallback;
+            } else if let Ok(bytes) = std::fs::read(dir.join(rel)) {
+                let preview = String::from_utf8_lossy(&bytes);
+                text = format!(
+                    "--- /dev/null\n+++ b/{rel}\n{}",
+                    preview
+                        .lines()
+                        .take(400)
+                        .map(|l| format!("+{l}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+            }
+        }
+        const MAX_BYTES: usize = 64 * 1024;
+        if text.len() > MAX_BYTES {
+            let truncated_text: String = text.chars().take(MAX_BYTES).collect();
+            return Ok(DiffOutput {
+                text: truncated_text,
+                truncated: true,
+            });
+        }
+        Ok(DiffOutput {
+            text,
+            truncated: false,
+        })
+    }
+
+    pub fn discard_file_changes(
+        &self,
+        item_id: &str,
+        relative_path: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let rel = validate_relative_file_path(relative_path)?;
+        let dir = self.checkout_dir_for(item_id)?;
+        let git = resolve_trusted_git(&dir, None).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Git executable was not found on PATH.",
+                false,
+            )
+        })?;
+        let cfg = RunConfig {
+            timeout: OperationClass::LocalMutation.default_timeout(),
+            ..RunConfig::default()
+        };
+        let args = vec![
+            "restore".to_string(),
+            "--staged".to_string(),
+            "--worktree".to_string(),
+            "--".to_string(),
+            rel.to_string(),
+        ];
+        let out = run_process_bounded(&git, &args, &dir, &cfg, cancel)
+            .map_err(|e| map_run_error("Discard changes", e))?;
+        if out.exit_code != Some(0) {
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                if msg.is_empty() {
+                    "Could not discard changes (untracked files are never deleted automatically)."
+                        .to_string()
+                } else {
+                    spidergit_domain::sanitize_safe_message(&msg)
+                },
+                false,
+            ));
+        }
+        self.refresh_single_item(item_id, scheduler, cancel)
+    }
+
+    pub fn get_commit_diff(&self, item_id: &str, oid: &str) -> Result<DiffOutput, IpcError> {
+        let trimmed = oid.trim();
+        let valid_oid =
+            (7..=64).contains(&trimmed.len()) && trimmed.chars().all(|c| c.is_ascii_hexdigit());
+        if !valid_oid {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Invalid commit hash.",
+                false,
+            ));
+        }
+        let dir = self.checkout_dir_for(item_id)?;
+        let git = resolve_trusted_git(&dir, None).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Git executable was not found on PATH.",
+                false,
+            )
+        })?;
+        let cfg = RunConfig {
+            timeout: Duration::from_secs(10),
+            ..RunConfig::default()
+        };
+        let cancel = CancelToken::new();
+        let args = vec![
+            "show".to_string(),
+            "--stat".to_string(),
+            "--patch".to_string(),
+            trimmed.to_string(),
+        ];
+        let out = run_process_bounded(&git, &args, &dir, &cfg, &cancel)
+            .map_err(|e| map_run_error("Commit diff", e))?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        const MAX_BYTES: usize = 128 * 1024;
+        if text.len() > MAX_BYTES {
+            return Ok(DiffOutput {
+                text: text.chars().take(MAX_BYTES).collect(),
+                truncated: true,
+            });
+        }
+        Ok(DiffOutput {
+            text,
+            truncated: false,
+        })
+    }
+
+    pub fn delete_branch(
+        &self,
+        item_id: &str,
+        branch_name: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let trimmed = validate_branch_name(branch_name)?;
+        let dir = self.checkout_dir_for(item_id)?;
+        let git = resolve_trusted_git(&dir, None).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Git executable was not found on PATH.",
+                false,
+            )
+        })?;
+        let cfg = RunConfig {
+            timeout: OperationClass::LocalMutation.default_timeout(),
+            ..RunConfig::default()
+        };
+        // Safe `-d` (merged-only) delete — never force-deletes unmerged work.
+        let args = vec![
+            "branch".to_string(),
+            "-d".to_string(),
+            "--".to_string(),
+            trimmed.to_string(),
+        ];
+        let out = run_process_bounded(&git, &args, &dir, &cfg, cancel)
+            .map_err(|e| map_run_error("Delete branch", e))?;
+        if out.exit_code != Some(0) {
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                if msg.is_empty() {
+                    "Failed to delete branch (it may have unmerged commits).".to_string()
+                } else {
+                    spidergit_domain::sanitize_safe_message(&msg)
+                },
+                false,
+            ));
+        }
+        self.refresh_single_item(item_id, scheduler, cancel)
+    }
+
+    pub fn drop_stash(
+        &self,
+        item_id: &str,
+        stash_ref: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let trimmed = stash_ref.trim();
+        let valid_ref = trimmed.starts_with("stash@{")
+            && trimmed.ends_with('}')
+            && trimmed[7..trimmed.len() - 1]
+                .chars()
+                .all(|c| c.is_ascii_digit())
+            && trimmed.len() > 8;
+        if !valid_ref {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Invalid stash reference.",
+                false,
+            ));
+        }
+        let dir = self.checkout_dir_for(item_id)?;
+        let git = resolve_trusted_git(&dir, None).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Git executable was not found on PATH.",
+                false,
+            )
+        })?;
+        let cfg = RunConfig {
+            timeout: OperationClass::LocalMutation.default_timeout(),
+            ..RunConfig::default()
+        };
+        let args = vec!["stash".to_string(), "drop".to_string(), trimmed.to_string()];
+        let out = run_process_bounded(&git, &args, &dir, &cfg, cancel)
+            .map_err(|e| map_run_error("Drop stash", e))?;
+        if out.exit_code != Some(0) {
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                if msg.is_empty() {
+                    "Failed to drop stash.".to_string()
+                } else {
+                    spidergit_domain::sanitize_safe_message(&msg)
+                },
+                false,
+            ));
+        }
+        self.refresh_single_item(item_id, scheduler, cancel)
+    }
+
+    pub fn add_remote(
+        &self,
+        item_id: &str,
+        name: &str,
+        url: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let remote_name = validate_branch_name(name)?;
+        let remote_url = url.trim();
+        let valid_url = remote_url.starts_with("https://")
+            || remote_url.starts_with("ssh://")
+            || remote_url.starts_with("git@");
+        if !valid_url || remote_url.contains('\0') || remote_url.chars().any(char::is_whitespace) {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "Remote URL must be a valid HTTPS or SSH Git URL.",
+                false,
+            ));
+        }
+        let dir = self.checkout_dir_for(item_id)?;
+        let git = resolve_trusted_git(&dir, None).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Git executable was not found on PATH.",
+                false,
+            )
+        })?;
+        let cfg = RunConfig {
+            timeout: OperationClass::LocalMutation.default_timeout(),
+            ..RunConfig::default()
+        };
+        let args = vec![
+            "remote".to_string(),
+            "add".to_string(),
+            remote_name.to_string(),
+            remote_url.to_string(),
+        ];
+        let out = run_process_bounded(&git, &args, &dir, &cfg, cancel)
+            .map_err(|e| map_run_error("Add remote", e))?;
+        if out.exit_code != Some(0) {
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                if msg.is_empty() {
+                    "Failed to add remote.".to_string()
+                } else {
+                    spidergit_domain::sanitize_safe_message(&msg)
+                },
+                false,
+            ));
+        }
+        self.refresh_single_item(item_id, scheduler, cancel)
+    }
+
+    pub fn remove_remote(
+        &self,
+        item_id: &str,
+        name: &str,
+        scheduler: &OperationScheduler,
+        cancel: &CancelToken,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let remote_name = validate_branch_name(name)?;
+        let dir = self.checkout_dir_for(item_id)?;
+        let git = resolve_trusted_git(&dir, None).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Unavailable,
+                "Git executable was not found on PATH.",
+                false,
+            )
+        })?;
+        let cfg = RunConfig {
+            timeout: OperationClass::LocalMutation.default_timeout(),
+            ..RunConfig::default()
+        };
+        let args = vec![
+            "remote".to_string(),
+            "remove".to_string(),
+            remote_name.to_string(),
+        ];
+        let out = run_process_bounded(&git, &args, &dir, &cfg, cancel)
+            .map_err(|e| map_run_error("Remove remote", e))?;
+        if out.exit_code != Some(0) {
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                if msg.is_empty() {
+                    "Failed to remove remote.".to_string()
+                } else {
+                    spidergit_domain::sanitize_safe_message(&msg)
+                },
+                false,
+            ));
+        }
+        self.refresh_single_item(item_id, scheduler, cancel)
+    }
+
+    pub fn create_saved_view(
+        &self,
+        label: &str,
+        filter_json: &str,
+        sort_json: &str,
+    ) -> Result<DashboardSnapshot, IpcError> {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::InvalidInput,
+                "View name cannot be empty.",
+                false,
+            ));
+        }
+        let ws_id = self.current_workspace();
+        let catalog = self.catalog.lock().expect("catalog lock");
+        catalog
+            .save_view(&ws_id, trimmed, filter_json, sort_json)
+            .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to save view.", true))?;
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn delete_saved_view(&self, view_id: &str) -> Result<DashboardSnapshot, IpcError> {
+        let ws_id = self.current_workspace();
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let affected = catalog.delete_saved_view(view_id).map_err(|_| {
+            IpcError::new(IpcErrorCode::Internal, "Failed to delete saved view.", true)
+        })?;
+        if affected == 0 {
+            return Err(IpcError::new(
+                IpcErrorCode::Missing,
+                "Selected saved view does not exist.",
+                false,
+            ));
+        }
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn verify_catalog_backup(&self, backup_path: &str) -> Result<String, IpcError> {
+        let path = PathBuf::from(backup_path.trim());
+        let version = spidergit_storage::backup::verify_database_file(&path).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Corrupt,
+                "Selected file is not a valid Rhiza SQLite backup.",
+                false,
+            )
+        })?;
+        Ok(format!(
+            "Verified backup (schema v{version}): {}",
+            path.to_string_lossy()
+        ))
+    }
+
+    pub fn import_catalog_metadata_preview(&self, export_path: &str) -> Result<String, IpcError> {
+        let raw = std::fs::read_to_string(export_path.trim()).map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::Missing,
+                "Could not read metadata export file.",
+                false,
+            )
+        })?;
+        let export: spidergit_storage::backup::MetadataExport = serde_json::from_str(&raw)
+            .map_err(|_| {
+                IpcError::new(
+                    IpcErrorCode::InvalidInput,
+                    "File is not a valid Rhiza metadata JSON export.",
+                    false,
+                )
+            })?;
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let preview = spidergit_storage::backup::preview_metadata_import(&catalog, &export)
+            .map_err(|_| {
+                IpcError::new(
+                    IpcErrorCode::Internal,
+                    "Failed to preview metadata import.",
+                    true,
+                )
+            })?;
+        Ok(format!(
+            "Preview: {} tag(s) to create, {} annotation(s) to create, {} conflict(s).",
+            preview.new_tags,
+            preview.new_annotations,
+            preview.conflicts.len()
+        ))
+    }
+
+    pub fn rescan_workspace_roots(&self) -> Result<DashboardSnapshot, IpcError> {
+        let ws_id = self.current_workspace();
+        let catalog = self.catalog.lock().expect("catalog lock");
+        let generation = self.next_generation();
+        let roots_to_scan: Vec<(String, String, i64)> = catalog
+            .connection()
+            .prepare(
+                "SELECT id, display_path, depth FROM root WHERE workspace_id = ?1 AND enabled = 1",
+            )
+            .and_then(|mut stmt| {
+                let mapped = stmt.query_map([&ws_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })?;
+                mapped.collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap_or_default();
+        for (root_id, display_path, depth) in roots_to_scan {
+            let root_path = PathBuf::from(&display_path);
+            if root_path.is_dir() {
+                let options = ScanOptions {
+                    max_depth: depth.max(0) as u32,
+                    ..ScanOptions::default()
+                };
+                let _ = scan_and_persist_root(&catalog, &root_id, &root_path, &options, generation);
+            }
+        }
+        build_snapshot(&catalog, &ws_id)
+    }
+
+    pub fn list_provider_account_repos(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<ProviderRepoItem>, IpcError> {
+        let (provider, instance_key, local_origins) = {
+            let catalog = self.catalog.lock().expect("catalog lock");
+            let conn = catalog.connection();
+            let (provider, instance_key): (String, String) = conn
+                .query_row(
+                    "SELECT provider, instance_key FROM account WHERE id = ?1",
+                    [account_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|_| {
+                    IpcError::new(
+                        IpcErrorCode::Missing,
+                        "This provider account is not connected.",
+                        false,
+                    )
+                })?;
+            let ws_id = self.current_workspace();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT li.display_path FROM local_item li
+                     JOIN root r ON r.id = li.root_id
+                     WHERE r.workspace_id = ?1 AND r.enabled = 1 AND li.detached_at IS NULL AND li.kind = 'checkout'",
+                )
+                .map_err(|_| {
+                    IpcError::new(IpcErrorCode::Internal, "Failed to query local checkouts.", true)
+                })?;
+            let origins: Vec<String> = stmt
+                .query_map([&ws_id], |row| row.get::<_, String>(0))
+                .map_err(|_| {
+                    IpcError::new(
+                        IpcErrorCode::Internal,
+                        "Failed to read local checkouts.",
+                        true,
+                    )
+                })?
+                .flatten()
+                .filter_map(|p| crate::clone::origin_url(Path::new(&p)))
+                .collect();
+            (provider, instance_key, origins)
+        };
+        let token = load_protected_token(account_id)?;
+        let records = crate::provider_identity::list_account_repositories(
+            parse_provider(&provider),
+            &instance_key,
+            &token,
+        )?;
+        Ok(records
+            .into_iter()
+            .map(|r| {
+                let clone_url = if !r.https_clone_url.is_empty() {
+                    r.https_clone_url.clone()
+                } else {
+                    r.ssh_clone_url.clone()
+                };
+                let web_url = (!r.web_url.is_empty()).then_some(r.web_url);
+                let name = if !r.display_name.is_empty() {
+                    r.display_name
+                } else {
+                    r.full_path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&r.full_path)
+                        .to_string()
+                };
+                let cloned_locally = !clone_url.is_empty()
+                    && local_origins
+                        .iter()
+                        .any(|o| crate::clone::same_remote(o, &clone_url));
+                ProviderRepoItem {
+                    external_id: r.external_id,
+                    full_name: r.full_path,
+                    name,
+                    clone_url,
+                    web_url,
+                    visibility: r.visibility,
+                    archived: r.archived,
+                    default_branch: r.default_branch,
+                    cloned_locally,
+                }
+            })
+            .collect())
+    }
+
     pub fn connect_provider_account(
         &self,
         provider: &str,
@@ -1569,11 +2168,37 @@ impl LocalInventoryService {
 
         review_store.issue(review_id.clone(), fingerprint, Duration::from_secs(300));
 
+        let ws_identity_ref: Option<String> = {
+            let ws_id = self.current_workspace();
+            let catalog = self.catalog.lock().expect("catalog lock");
+            catalog
+                .connection()
+                .query_row(
+                    "SELECT identity_ref FROM workspace WHERE id = ?1",
+                    [&ws_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .ok()
+                .flatten()
+        };
+        let (ws_name, ws_email) = parse_workspace_identity(ws_identity_ref.as_deref());
+        let (author_label, identity_warning) = match (ws_name, ws_email) {
+            (Some(n), Some(e)) => (Some(format!("{n} <{e}>")), None),
+            (None, Some(e)) => (Some(e), None),
+            (Some(n), None) => (Some(n), None),
+            (None, None) => (
+                None,
+                Some("No workspace author identity set — falling back to Git config.".to_string()),
+            ),
+        };
+
         Ok(CommitPreview {
             review_id,
             staged_paths: paths.to_vec(),
             diff,
             diff_truncated,
+            author_label,
+            identity_warning,
         })
     }
 
@@ -1700,7 +2325,32 @@ impl LocalInventoryService {
                         .trim()
                         .to_string();
 
-                    let commit_args = vec!["commit".to_string(), "-m".to_string(), msg.to_string()];
+                    let ws_identity_ref: Option<String> = {
+                        let ws_id = self.current_workspace();
+                        let catalog = self.catalog.lock().expect("catalog lock");
+                        catalog
+                            .connection()
+                            .query_row(
+                                "SELECT identity_ref FROM workspace WHERE id = ?1",
+                                [&ws_id],
+                                |row| row.get::<_, Option<String>>(0),
+                            )
+                            .ok()
+                            .flatten()
+                    };
+                    let (ws_name, ws_email) = parse_workspace_identity(ws_identity_ref.as_deref());
+                    let mut commit_args = Vec::new();
+                    if let Some(name) = ws_name {
+                        commit_args.push("-c".to_string());
+                        commit_args.push(format!("user.name={name}"));
+                    }
+                    if let Some(email) = ws_email {
+                        commit_args.push("-c".to_string());
+                        commit_args.push(format!("user.email={email}"));
+                    }
+                    commit_args.push("commit".to_string());
+                    commit_args.push("-m".to_string());
+                    commit_args.push(msg.to_string());
                     let commit_out =
                         run_process_bounded(&git_bin, &commit_args, &checkout_dir, &cfg, c)?;
                     if commit_out.exit_code != Some(0) {
@@ -3192,6 +3842,18 @@ pub(crate) fn build_snapshot(
     let tags = catalog
         .list_tags(active_ws_id)
         .map_err(|_| IpcError::new(IpcErrorCode::Internal, "Failed to query tags.", true))?;
+    let saved_views = catalog
+        .list_saved_views(active_ws_id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| SavedViewSummary {
+            id: v.id,
+            workspace_id: v.workspace_id,
+            label: v.label,
+            filter_json: v.filter_json,
+            sort_json: v.sort_json,
+        })
+        .collect::<Vec<_>>();
     let mut item_tags_map = catalog
         .list_workspace_item_tags(active_ws_id)
         .unwrap_or_default();
@@ -3333,6 +3995,7 @@ pub(crate) fn build_snapshot(
         workspaces,
         projects,
         tags,
+        saved_views,
         accounts,
         roots,
         rows,

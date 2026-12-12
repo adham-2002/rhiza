@@ -27,6 +27,40 @@ pub struct ProjectSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct SavedViewSummary {
+    pub id: String,
+    pub workspace_id: String,
+    pub label: String,
+    pub filter_json: String,
+    pub sort_json: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct ProviderRepoItem {
+    pub external_id: String,
+    pub full_name: String,
+    pub name: String,
+    pub clone_url: String,
+    pub web_url: Option<String>,
+    pub visibility: String,
+    pub archived: bool,
+    pub default_branch: Option<String>,
+    pub cloned_locally: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
+pub struct DiffOutput {
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts-bindings", derive(ts_rs::TS))]
 pub struct TagSummary {
     pub id: String,
     pub workspace_id: String,
@@ -145,6 +179,7 @@ pub struct DashboardSnapshot {
     pub workspaces: Vec<WorkspaceSummary>,
     pub projects: Vec<ProjectSummary>,
     pub tags: Vec<TagSummary>,
+    pub saved_views: Vec<SavedViewSummary>,
     pub accounts: Vec<ProviderAccountSummary>,
     pub roots: Vec<RootSummary>,
     pub rows: Vec<InventoryRow>,

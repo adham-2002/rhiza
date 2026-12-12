@@ -4,6 +4,8 @@ export interface CommitReviewPanelProps {
   readonly paths: readonly string[];
   readonly diff: string;
   readonly truncated: boolean;
+  readonly authorLabel?: string | null;
+  readonly identityWarning?: string | null;
   readonly busy: boolean;
   readonly onConfirm: () => void;
 }
@@ -25,6 +27,8 @@ export function CommitReviewPanel({
   paths,
   diff,
   truncated,
+  authorLabel,
+  identityWarning,
   busy,
   onConfirm,
 }: CommitReviewPanelProps) {
@@ -36,6 +40,14 @@ export function CommitReviewPanel({
         </span>
         {truncated && <span className="text-amber-600 dark:text-amber-300">diff truncated</span>}
       </div>
+      {authorLabel && (
+        <p className="text-[11px] sg-text-muted">
+          Author: <strong className="sg-text-strong">{authorLabel}</strong>
+        </p>
+      )}
+      {identityWarning && (
+        <p className="text-[11px] text-amber-600 dark:text-amber-300">{identityWarning}</p>
+      )}
       <div className="max-h-64 overflow-auto rounded border sg-border font-mono text-[11px] leading-4">
         {diff.split("\n").map((line, index) => (
           <div key={`review-line-${index}`} className={lineClass(line)}>

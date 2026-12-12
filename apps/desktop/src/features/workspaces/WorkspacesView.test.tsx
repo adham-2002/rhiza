@@ -39,6 +39,7 @@ function makeSnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnap
       },
     ],
     tags: [],
+    savedViews: [],
     accounts: [],
     roots: [
       {

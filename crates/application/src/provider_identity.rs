@@ -62,6 +62,53 @@ pub fn avatar_data_url(url: &str) -> Option<String> {
     ))
 }
 
+/// Lists up to 5 pages of repositories visible to a connected account's token.
+pub fn list_account_repositories(
+    kind: ProviderKind,
+    instance_key: &str,
+    token: &str,
+) -> Result<Vec<spidergit_providers::RemoteRepoRecord>, IpcError> {
+    if matches!(kind, ProviderKind::Other) {
+        return Err(IpcError::new(
+            IpcErrorCode::InvalidInput,
+            "Unsupported provider type.",
+            false,
+        ));
+    }
+    let base_url = instance_url(instance_key);
+    let instance = validate_https_instance(&base_url).map_err(|e| provider_error_to_ipc(&e))?;
+    let transport: Arc<dyn HttpTransport> =
+        Arc::new(ReqwestTransport::new().map_err(|e| provider_error_to_ipc(&e))?);
+    let creds: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::default());
+    const LIST_ACCOUNT: &str = "list";
+    creds
+        .store_secret(LIST_ACCOUNT, token)
+        .map_err(|e| provider_error_to_ipc(&e))?;
+
+    let mut all = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..5 {
+        let page = match kind {
+            ProviderKind::Github => {
+                GitHubAdapter::new(instance.clone(), Arc::clone(&transport), Arc::clone(&creds))
+                    .list_page(LIST_ACCOUNT, cursor.as_deref())
+            }
+            ProviderKind::Gitlab => {
+                GitLabAdapter::new(instance.clone(), Arc::clone(&transport), Arc::clone(&creds))
+                    .list_page(LIST_ACCOUNT, cursor.as_deref())
+            }
+            ProviderKind::Other => unreachable!("rejected above"),
+        }
+        .map_err(|e| provider_error_to_ipc(&e))?;
+        all.extend(page.items);
+        match page.next_cursor {
+            Some(next) if cursor.as_deref() != Some(next.as_str()) => cursor = Some(next),
+            _ => break,
+        }
+    }
+    Ok(all)
+}
+
 fn probe(kind: ProviderKind, base_url: &str, token: &str) -> Result<ProviderPrincipal, IpcError> {
     if matches!(kind, ProviderKind::Other) {
         return Err(IpcError::new(

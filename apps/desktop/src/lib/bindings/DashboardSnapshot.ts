@@ -3,7 +3,8 @@ import type { InventoryRow } from "./InventoryRow";
 import type { ProjectSummary } from "./ProjectSummary";
 import type { ProviderAccountSummary } from "./ProviderAccountSummary";
 import type { RootSummary } from "./RootSummary";
+import type { SavedViewSummary } from "./SavedViewSummary";
 import type { TagSummary } from "./TagSummary";
 import type { WorkspaceSummary } from "./WorkspaceSummary";
 
-export type DashboardSnapshot = { activeWorkspaceId: string, workspaces: Array<WorkspaceSummary>, projects: Array<ProjectSummary>, tags: Array<TagSummary>, accounts: Array<ProviderAccountSummary>, roots: Array<RootSummary>, rows: Array<InventoryRow>, totalCheckouts: number, needsAttentionCount: number, plainFoldersCount: number, };
+export type DashboardSnapshot = { activeWorkspaceId: string, workspaces: Array<WorkspaceSummary>, projects: Array<ProjectSummary>, tags: Array<TagSummary>, savedViews: Array<SavedViewSummary>, accounts: Array<ProviderAccountSummary>, roots: Array<RootSummary>, rows: Array<InventoryRow>, totalCheckouts: number, needsAttentionCount: number, plainFoldersCount: number, };

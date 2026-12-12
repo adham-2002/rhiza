@@ -16,4 +16,12 @@ diff: string,
 /**
  * True when the diff was cut at the preview cap rather than shown in full.
  */
-diffTruncated: boolean, };
+diffTruncated: boolean, 
+/**
+ * Effective author identity that will be used for this commit (e.g. from workspace settings).
+ */
+authorLabel: string | null, 
+/**
+ * Explicit warning when the workspace has no author identity set and Git config will be used.
+ */
+identityWarning: string | null, };

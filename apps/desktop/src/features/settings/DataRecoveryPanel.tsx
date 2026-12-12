@@ -1,11 +1,22 @@
 import { useState } from "react";
-import { Check, Database, Download, HardDriveDownload, Trash2 } from "lucide-react";
+import {
+  Check,
+  Database,
+  Download,
+  FileCheck2,
+  HardDriveDownload,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import {
   backupCatalog,
   clearDisposableCaches,
   exportCatalogMetadata,
+  importCatalogMetadataPreview,
   normalizeIpcError,
+  pickOpenFile,
   pickSaveFile,
+  verifyCatalogBackup,
   type DashboardSnapshot,
 } from "../../lib/ipc.ts";
 
@@ -71,6 +82,38 @@ export function DataRecoveryPanel({ onSnapshotUpdated }: DataRecoveryPanelProps)
     }
   }
 
+  async function handleVerifyBackup() {
+    const src = await pickOpenFile("Select SQLite Backup to Verify", "sqlite");
+    if (!src) return;
+    setBusy("Verifying backup…");
+    setNotice(null);
+    setError(null);
+    try {
+      const summary = await verifyCatalogBackup(src);
+      setNotice(summary);
+    } catch (err) {
+      setError(normalizeIpcError(err).safeMessage);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handlePreviewMetadataImport() {
+    const src = await pickOpenFile("Select Metadata JSON Export to Preview", "json");
+    if (!src) return;
+    setBusy("Previewing import…");
+    setNotice(null);
+    setError(null);
+    try {
+      const summary = await importCatalogMetadataPreview(src);
+      setNotice(summary);
+    } catch (err) {
+      setError(normalizeIpcError(err).safeMessage);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   return (
     <section aria-label="Data and recovery" className="sg-border sg-card rounded-lg border p-5">
       <h3 className="sg-text-strong mb-1 flex items-center gap-2 text-sm font-semibold">
@@ -101,6 +144,26 @@ export function DataRecoveryPanel({ onSnapshotUpdated }: DataRecoveryPanelProps)
         >
           <Download className="h-3.5 w-3.5" />
           Export metadata (.json)
+        </button>
+
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={() => void handleVerifyBackup()}
+          className="sg-btn-secondary inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition disabled:opacity-50"
+        >
+          <ShieldCheck className="h-3.5 w-3.5" />
+          Verify backup
+        </button>
+
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={() => void handlePreviewMetadataImport()}
+          className="sg-btn-secondary inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition disabled:opacity-50"
+        >
+          <FileCheck2 className="h-3.5 w-3.5" />
+          Preview metadata import
         </button>
 
         <button

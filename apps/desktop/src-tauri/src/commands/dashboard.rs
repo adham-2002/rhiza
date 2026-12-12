@@ -263,6 +263,178 @@ pub async fn apply_stash(
 }
 
 #[tauri::command]
+pub async fn get_file_diff(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    item_id: String,
+    path: String,
+) -> Result<spidergit_domain::DiffOutput, IpcError> {
+    let inventory = Arc::clone(&inventory);
+    run_blocking("File diff", move || {
+        inventory.get_file_diff(&item_id, &path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn discard_file_changes(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
+    item_id: String,
+    path: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    let inventory = Arc::clone(&inventory);
+    let scheduler = Arc::clone(&scheduler);
+    run_blocking("Discard changes", move || {
+        let cancel = scheduler.register_job_token(&item_id);
+        inventory.discard_file_changes(&item_id, &path, &scheduler, &cancel)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_commit_diff(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    item_id: String,
+    oid: String,
+) -> Result<spidergit_domain::DiffOutput, IpcError> {
+    let inventory = Arc::clone(&inventory);
+    run_blocking("Commit diff", move || {
+        inventory.get_commit_diff(&item_id, &oid)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_branch(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
+    item_id: String,
+    branch_name: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    let inventory = Arc::clone(&inventory);
+    let scheduler = Arc::clone(&scheduler);
+    run_blocking("Delete branch", move || {
+        let cancel = scheduler.register_job_token(&item_id);
+        inventory.delete_branch(&item_id, &branch_name, &scheduler, &cancel)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn drop_stash(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
+    item_id: String,
+    stash_ref: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    let inventory = Arc::clone(&inventory);
+    let scheduler = Arc::clone(&scheduler);
+    run_blocking("Drop stash", move || {
+        let cancel = scheduler.register_job_token(&item_id);
+        inventory.drop_stash(&item_id, &stash_ref, &scheduler, &cancel)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn add_remote(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
+    item_id: String,
+    name: String,
+    url: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    let inventory = Arc::clone(&inventory);
+    let scheduler = Arc::clone(&scheduler);
+    run_blocking("Add remote", move || {
+        let cancel = scheduler.register_job_token(&item_id);
+        inventory.add_remote(&item_id, &name, &url, &scheduler, &cancel)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_remote(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    scheduler: State<'_, Arc<OperationScheduler>>,
+    item_id: String,
+    name: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    let inventory = Arc::clone(&inventory);
+    let scheduler = Arc::clone(&scheduler);
+    run_blocking("Remove remote", move || {
+        let cancel = scheduler.register_job_token(&item_id);
+        inventory.remove_remote(&item_id, &name, &scheduler, &cancel)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn create_saved_view(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    label: String,
+    filter_json: String,
+    sort_json: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.create_saved_view(&label, &filter_json, &sort_json)
+}
+
+#[tauri::command]
+pub fn delete_saved_view(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    view_id: String,
+) -> Result<DashboardSnapshot, IpcError> {
+    inventory.delete_saved_view(&view_id)
+}
+
+#[tauri::command]
+pub async fn verify_catalog_backup(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    backup_path: String,
+) -> Result<String, IpcError> {
+    let inventory = Arc::clone(&inventory);
+    run_blocking("Verify backup", move || {
+        inventory.verify_catalog_backup(&backup_path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn import_catalog_metadata_preview(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    export_path: String,
+) -> Result<String, IpcError> {
+    let inventory = Arc::clone(&inventory);
+    run_blocking("Preview metadata import", move || {
+        inventory.import_catalog_metadata_preview(&export_path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rescan_workspace_roots(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+) -> Result<DashboardSnapshot, IpcError> {
+    let inventory = Arc::clone(&inventory);
+    run_blocking("Discover repositories", move || {
+        inventory.rescan_workspace_roots()
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_provider_account_repos(
+    inventory: State<'_, Arc<LocalInventoryService>>,
+    account_id: String,
+) -> Result<Vec<spidergit_domain::ProviderRepoItem>, IpcError> {
+    let inventory = Arc::clone(&inventory);
+    run_blocking("List provider repositories", move || {
+        inventory.list_provider_account_repos(&account_id)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn connect_provider_account(
     inventory: State<'_, Arc<LocalInventoryService>>,
     provider: String,

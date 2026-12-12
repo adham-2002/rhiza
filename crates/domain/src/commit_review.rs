@@ -16,4 +16,8 @@ pub struct CommitPreview {
     pub diff: String,
     /// True when the diff was cut at the preview cap rather than shown in full.
     pub diff_truncated: bool,
+    /// Effective author identity that will be used for this commit (e.g. from workspace settings).
+    pub author_label: Option<String>,
+    /// Explicit warning when the workspace has no author identity set and Git config will be used.
+    pub identity_warning: Option<String>,
 }

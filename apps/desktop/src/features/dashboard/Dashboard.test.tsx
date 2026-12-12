@@ -30,6 +30,7 @@ const SAMPLE_SNAPSHOT: DashboardSnapshot = {
   ],
   projects: [],
   tags: [],
+  savedViews: [],
   accounts: [],
   roots: [{ id: "root-1", workspaceId: "ws-1", displayPath: "C:\\Work", depth: 3, itemCount: 2 }],
   totalCheckouts: 2,

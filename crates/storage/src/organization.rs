@@ -308,6 +308,12 @@ impl Catalog {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+
+    pub fn delete_saved_view(&self, view_id: &str) -> Result<usize, StorageError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM saved_view WHERE id = ?1", [view_id])?)
+    }
 }
 
 #[cfg(test)]

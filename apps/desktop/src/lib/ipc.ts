@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type { ActionJournalItem } from "./bindings/ActionJournalItem";
 import type { CheckoutRefs } from "./bindings/CheckoutRefs";
+import type { DiffOutput } from "./bindings/DiffOutput";
+import type { ProviderRepoItem } from "./bindings/ProviderRepoItem";
 import type { BatchExecutionReport } from "./bindings/BatchExecutionReport";
 import type { BatchProgress } from "./bindings/BatchProgress";
 import type { BulkMetadataPatch } from "./bindings/BulkMetadataPatch";
@@ -70,7 +72,10 @@ export type { WeeklyActivityReport } from "./bindings/WeeklyActivityReport";
 export type { ActionJournalItem } from "./bindings/ActionJournalItem";
 export type { BranchSummary } from "./bindings/BranchSummary";
 export type { CheckoutRefs } from "./bindings/CheckoutRefs";
+export type { DiffOutput } from "./bindings/DiffOutput";
 export type { ProjectSummary } from "./bindings/ProjectSummary";
+export type { ProviderRepoItem } from "./bindings/ProviderRepoItem";
+export type { SavedViewSummary } from "./bindings/SavedViewSummary";
 export type { StashSummary } from "./bindings/StashSummary";
 export type { TagSummary } from "./bindings/TagSummary";
 export type { WorkspaceSummary } from "./bindings/WorkspaceSummary";
@@ -386,6 +391,62 @@ export function applyStash(
   return invokeTyped<DashboardSnapshot>("apply_stash", { itemId, stashRef, pop });
 }
 
+export function getFileDiff(itemId: string, path: string): Promise<DiffOutput> {
+  return invokeTyped<DiffOutput>("get_file_diff", { itemId, path });
+}
+
+export function discardFileChanges(itemId: string, path: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("discard_file_changes", { itemId, path });
+}
+
+export function getCommitDiff(itemId: string, oid: string): Promise<DiffOutput> {
+  return invokeTyped<DiffOutput>("get_commit_diff", { itemId, oid });
+}
+
+export function deleteBranch(itemId: string, branchName: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("delete_branch", { itemId, branchName });
+}
+
+export function dropStash(itemId: string, stashRef: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("drop_stash", { itemId, stashRef });
+}
+
+export function addRemote(itemId: string, name: string, url: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("add_remote", { itemId, name, url });
+}
+
+export function removeRemote(itemId: string, name: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("remove_remote", { itemId, name });
+}
+
+export function createSavedView(
+  label: string,
+  filterJson: string,
+  sortJson: string,
+): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("create_saved_view", { label, filterJson, sortJson });
+}
+
+export function deleteSavedView(viewId: string): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("delete_saved_view", { viewId });
+}
+
+export function verifyCatalogBackup(backupPath: string): Promise<string> {
+  return invokeTyped<string>("verify_catalog_backup", { backupPath });
+}
+
+export function importCatalogMetadataPreview(exportPath: string): Promise<string> {
+  return invokeTyped<string>("import_catalog_metadata_preview", { exportPath });
+}
+
+export function rescanWorkspaceRoots(): Promise<DashboardSnapshot> {
+  return invokeTyped<DashboardSnapshot>("rescan_workspace_roots");
+}
+
+export function listProviderAccountRepos(accountId: string): Promise<ProviderRepoItem[]> {
+  return invokeTyped<ProviderRepoItem[]>("list_provider_account_repos", { accountId });
+}
+
 export function connectProviderAccount(
   provider: "github" | "gitlab",
   instanceUrl: string,
@@ -692,6 +753,20 @@ export async function pickSaveFile(
     const selected = await save({
       title,
       defaultPath,
+      filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function pickOpenFile(title: string, extension: string): Promise<string | null> {
+  try {
+    const selected = await open({
+      directory: false,
+      multiple: false,
+      title,
       filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
     });
     return typeof selected === "string" ? selected : null;
